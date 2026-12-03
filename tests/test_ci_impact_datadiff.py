@@ -665,3 +665,79 @@ def test_row_hash_postgres_avoids_100_arg_limit():
     expr = D._row_hash([f"c{i}" for i in range(120)], "t", "postgres")
     assert "concat_ws('|', VARIADIC array[" in expr
     assert 'coalesce(cast(t."c119" as text),' in expr
+
+
+def test_enrich_datadiff_duckdb_with_prod_cache(tmp_path):
+    from ci_impact.enrich_datadiff import build as build_datadiff
+
+    ci_db = tmp_path / "ci.duckdb"
+    prod_db = tmp_path / "prod_cache.duckdb"
+
+    c_ci = duckdb.connect(str(ci_db))
+    c_ci.execute("create schema dbt_local_marts")
+    c_ci.execute("create table dbt_local_marts.dim_item (item_no int, brand varchar)")
+    c_ci.execute("insert into dbt_local_marts.dim_item values (1, 'Nike'), (2, 'Puma'), (3, 'New')")
+    c_ci.execute("create table dbt_local_marts.dim_new (id int, label varchar)")
+    c_ci.execute("insert into dbt_local_marts.dim_new values (10, 'fresh')")
+    c_ci.close()
+
+    c_prod = duckdb.connect(str(prod_db))
+    c_prod.execute("create schema dbt_prod_marts")
+    c_prod.execute("create table dbt_prod_marts.dim_item (item_no int, brand varchar)")
+    c_prod.execute("insert into dbt_prod_marts.dim_item values (1, 'Nike'), (2, 'Adidas')")
+    c_prod.close()
+
+    baseline = {
+        "metadata": {"adapter_type": "postgres"},
+        "nodes": {
+            "model.dwh.dim_item": {
+                "resource_type": "model",
+                "name": "dim_item",
+                "schema": "dbt_prod_marts",
+                "relation_name": '"vantilburg_dwh"."dbt_prod_marts"."dim_item"',
+                "meta": {"primary_key": "item_no"},
+            }
+        },
+    }
+    current = {
+        "metadata": {"adapter_type": "duckdb"},
+        "nodes": {
+            "model.dwh.dim_item": {
+                "resource_type": "model",
+                "name": "dim_item",
+                "schema": "dbt_local_marts",
+                "relation_name": '"ci"."dbt_local_marts"."dim_item"',
+                "constraints": [{"type": "primary_key", "columns": ["item_no"]}],
+            },
+            "model.dwh.dim_new": {
+                "resource_type": "model",
+                "name": "dim_new",
+                "schema": "dbt_local_marts",
+                "relation_name": '"ci"."dbt_local_marts"."dim_new"',
+                "constraints": [{"type": "primary_key", "columns": ["id"]}],
+            },
+        },
+    }
+    payload = {
+        "dag_models": ["dim_item", "dim_new"],
+        "model_edges": [],
+        "modified": ["dim_item", "dim_new"],
+        "models": [{"name": "dim_item"}, {"name": "dim_new"}],
+    }
+
+    res = build_datadiff(
+        payload,
+        pr="1427",
+        baseline=baseline,
+        current=current,
+        dsn=None,
+        duckdb_path=ci_db,
+        prod_duckdb_path=prod_db,
+    )
+    assert res["enabled"] is True
+    by_model = {m["model"]: m for m in res["models"]}
+    assert by_model["dim_item"]["status"] == "changed"
+    assert by_model["dim_item"]["rows_changed"] == 1
+    assert by_model["dim_item"]["rows_added"] == 1
+    assert by_model["dim_item"]["rows_removed"] == 0
+    assert by_model["dim_new"]["status"] == "new"

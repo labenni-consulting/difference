@@ -138,6 +138,8 @@ def build_impact_payload(
     force: bool,
     run_results_path: Path | None = None,
     prod_baseline_manifest: Path | None = None,
+    duckdb_path: str | Path | None = None,
+    prod_duckdb_path: str | Path | None = None,
 ) -> ImpactPayload | None:
     cfg = load_config()
     pilot_tag = cfg.get("pilot_tag", "pr_impact_pilot")
@@ -270,8 +272,14 @@ def build_impact_payload(
         primary_urls = model_docglow_urls(cfg, current, primary_candidates[0], pr_number)
         primary_lineage_url = primary_urls.get("lineage", primary_lineage_url)
 
+    adapter_type = (current.get("metadata") or {}).get("adapter_type")
+    resolved_duckdb = duckdb_path or (
+        os.environ.get("DBT_DUCKDB_PATH") if adapter_type == "duckdb" else None
+    )
+    resolved_prod_duckdb = prod_duckdb_path or os.environ.get("DBT_DUCKDB_PROD_CACHE_PATH")
+
     datadiff_payload: dict[str, Any] | None = None
-    if pg_dsn:
+    if pg_dsn or (resolved_duckdb and Path(resolved_duckdb).exists()):
         try:
             from .enrich_datadiff import build as build_datadiff
 
@@ -286,6 +294,8 @@ def build_impact_payload(
                 baseline=prod_baseline,
                 current=current,
                 dsn=pg_dsn,
+                duckdb_path=resolved_duckdb,
+                prod_duckdb_path=resolved_prod_duckdb,
             )
         except Exception as exc:  # noqa: BLE001
             datadiff_payload = {"enabled": False, "reason": str(exc), "models": [], "skipped": []}

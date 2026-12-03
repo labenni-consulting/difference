@@ -45,8 +45,8 @@ def lit(value: str) -> str:
     return "'" + str(value).replace("'", "''") + "'"
 
 
-def rel(schema_table: tuple[str, str]) -> str:
-    return f"{q(schema_table[0])}.{q(schema_table[1])}"
+def rel(schema_table: tuple[str, ...]) -> str:
+    return ".".join(q(part) for part in schema_table)
 
 
 def split_key(primary_key: str | None) -> list[str]:
@@ -75,16 +75,23 @@ def topo_order(models: set[str], edges: list[dict[str, str]]) -> list[str]:
     return out
 
 
-def _columns(run: Run, schema_table: tuple[str, str]) -> dict[str, str]:
+def _columns(run: Run, schema_table: tuple[str, ...]) -> dict[str, str]:
+    if len(schema_table) == 3:
+        catalog, schema, table = schema_table
+        cat_filter = f"and table_catalog = {lit(catalog)} "
+    else:
+        schema, table = schema_table
+        cat_filter = ""
     rows = run(
         "select column_name, data_type from information_schema.columns "
-        f"where table_schema = {lit(schema_table[0])} "
-        f"and table_name = {lit(schema_table[1])} order by ordinal_position"
+        f"where table_schema = {lit(schema)} "
+        f"{cat_filter}"
+        f"and table_name = {lit(table)} order by ordinal_position"
     )
     return {r["column_name"]: str(r["data_type"]) for r in rows}
 
 
-def _count(run: Run, schema_table: tuple[str, str]) -> int:
+def _count(run: Run, schema_table: tuple[str, ...]) -> int:
     return int(run(f"select count(*) as n from {rel(schema_table)}")[0]["n"])
 
 
