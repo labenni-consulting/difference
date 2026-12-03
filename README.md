@@ -5,7 +5,7 @@ CI impact analysis, row-level data diff, AI change summaries, and static HTML wo
 ## Installation
 
 ```bash
-uv add "difference[all] @ git+https://github.com/lassebenni/difference.git@<sha>"
+uv add "difference[all] @ git+https://github.com/labenni-consulting/difference.git@<sha>"
 ```
 
 ## CLI
