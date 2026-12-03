@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "difference"
+version = "0.1.0"
+description = "CI impact analysis, row-level data diff, and static HTML workspace for dbt pull requests"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+postgres = ["psycopg2-binary>=2.9"]
+duckdb = ["duckdb>=1.0"]
+azure = ["azure-identity>=1.15", "azure-storage-blob>=12.19"]
+lineage = ["sqlglot>=25.0"]
+all = [
+    "psycopg2-binary>=2.9",
+    "duckdb>=1.0",
+    "azure-identity>=1.15",
+    "azure-storage-blob>=12.19",
+    "sqlglot>=25.0",
+]
+dev = [
+    "pytest>=8.0",
+    "docglow @ git+https://github.com/lassebenni/docglow.git@487f5b7d0d744f24b19cecc4398fac58ee69136f",
+]
+
+[project.scripts]
+ci-impact = "ci_impact.__main__:main"
+difference = "ci_impact.__main__:main"
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ci_impact"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

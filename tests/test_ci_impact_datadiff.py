@@ -1,0 +1,667 @@
+"""Data-diff engine: real SQL on DuckDB (same ANSI SQL the CI runner sends to PostgreSQL)."""
+from __future__ import annotations
+
+import duckdb
+import pytest
+
+from ci_impact import datadiff as D
+
+
+@pytest.fixture()
+def con():
+    c = duckdb.connect(":memory:")
+    c.execute("create schema prod; create schema ci")
+    c.execute("create table prod.dim_item as select * from (values "
+              "(1,'A','red',10.0),(2,'B','blue',20.0),(3,'C','green',30.0),(4,'D','red',40.0)) "
+              "t(item_no,name,color,price)")
+    # ci: row 2 changed colour, row 4 removed, row 5 added, price unchanged
+    c.execute("create table ci.dim_item as select * from (values "
+              "(1,'A','red',10.0),(2,'B','navy',20.0),(3,'C','green',30.0),(5,'E','red',50.0)) "
+              "t(item_no,name,color,price)")
+    yield c
+    c.close()
+
+
+def runner(con):
+    def run(sql):
+        cur = con.execute(sql)
+        names = [d[0] for d in cur.description]
+        return [dict(zip(names, row)) for row in cur.fetchall()]
+    return run
+
+
+def test_counts_and_per_column_change(con):
+    r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"),
+                     ci=("ci", "dim_item"), primary_key="item_no", dialect="duckdb")
+    assert r["status"] == "changed"
+    assert (r["rows_prod"], r["rows_ci"]) == (4, 4)
+    assert (r["rows_same"], r["rows_changed"], r["rows_added"], r["rows_removed"]) == (2, 1, 1, 1)
+    cols = {c["name"]: c for c in r["columns"]}
+    assert cols["color"]["status"] == "changed" and cols["color"]["changed_rows"] == 1
+    assert cols["price"]["status"] == "same" and cols["price"]["changed_rows"] == 0
+    assert cols["item_no"]["status"] == "key"
+    # 3 rows shared by key, 1 differs → 66.67 % identical
+    assert cols["color"]["pct_same"] == 66.67
+
+
+def test_sample_rows_carry_old_and_new(con):
+    r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"),
+                     ci=("ci", "dim_item"), primary_key="item_no", dialect="duckdb")
+    by = {(x["kind"], x["key"]): x for x in r["rows"]}
+    assert by[("changed", "2")]["cells"] == {"color": {"old": "blue", "new": "navy"}}
+    assert by[("added", "5")]["cells"]["name"] == {"old": None, "new": "E"}
+    assert by[("removed", "4")]["cells"]["name"] == {"old": "D", "new": None}
+
+
+def test_identical_model(con):
+    con.execute("create table ci.same_t as select * from prod.dim_item")
+    con.execute("create table prod.same_t as select * from prod.dim_item")
+    r = D.diff_model(runner(con), model="same_t", prod=("prod", "same_t"),
+                     ci=("ci", "same_t"), primary_key="item_no", dialect="duckdb")
+    assert r["status"] == "identical"
+    assert r["rows_changed"] == r["rows_added"] == r["rows_removed"] == 0
+    assert r["rows"] == []
+
+
+def test_added_and_removed_columns_make_it_changed(con):
+    con.execute("create table prod.t as select item_no, name, color from prod.dim_item")
+    con.execute("create table ci.t as select item_no, name, price from prod.dim_item")
+    r = D.diff_model(runner(con), model="t", prod=("prod", "t"), ci=("ci", "t"),
+                     primary_key="item_no", dialect="duckdb")
+    st = {c["name"]: c["status"] for c in r["columns"]}
+    assert st["price"] == "added" and st["color"] == "removed"
+    assert r["status"] == "changed" and r["rows_changed"] == 0
+
+
+def test_type_change_is_detected_via_text_cast(con):
+    con.execute("create table prod.ty as select 1 as id, 5 as v")
+    con.execute("create table ci.ty as select 1 as id, '5' as v")
+    r = D.diff_model(runner(con), model="ty", prod=("prod", "ty"), ci=("ci", "ty"),
+                     primary_key="id", dialect="duckdb")
+    c = {x["name"]: x for x in r["columns"]}["v"]
+    assert c["status"] == "changed" and c["type_prod"] != c["type_ci"]
+    assert r["status"] == "changed" and r["rows_changed"] == 0  # same text, new type
+
+
+def test_new_model_has_no_prod_side(con):
+    r = D.diff_model(runner(con), model="dim_item", prod=None, ci=("ci", "dim_item"),
+                     primary_key="item_no", dialect="duckdb")
+    assert r["status"] == "new" and r["rows_ci"] == 4 and r["rows_added"] == 4 and r["rows_prod"] is None
+    assert len(r["rows"]) == 4 and all(row["kind"] == "added" for row in r["rows"])
+
+
+def test_missing_key_degrades_to_counts(con):
+    r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"),
+                     ci=("ci", "dim_item"), primary_key=None, dialect="duckdb")
+    assert r["status"] == "no_key" and "primary key" in r["error"]
+
+
+def test_error_is_reported_not_raised(con):
+    r = D.diff_model(runner(con), model="nope", prod=("prod", "nope"), ci=("ci", "nope"),
+                     primary_key="id", dialect="duckdb")
+    assert r["status"] == "error" and r["error"]
+
+
+def test_composite_key(con):
+    con.execute("create table prod.ck as select * from (values (1,'a',1),(1,'b',2)) t(x,y,v)")
+    con.execute("create table ci.ck as select * from (values (1,'a',1),(1,'b',9)) t(x,y,v)")
+    r = D.diff_model(runner(con), model="ck", prod=("prod", "ck"), ci=("ci", "ck"),
+                     primary_key="x, y", dialect="duckdb")
+    assert r["rows_changed"] == 1
+    assert r["rows"][0]["key"] == "1 · b"
+
+
+def test_large_tables_are_key_sampled(con):
+    con.execute("create table prod.big as select range as id, range as v from range(2000)")
+    con.execute("create table ci.big as select range as id, range + 1 as v from range(2000)")
+    r = D.diff_model(runner(con), model="big", prod=("prod", "big"), ci=("ci", "big"),
+                     primary_key="id", dialect="duckdb", max_rows=100, sample_mod=10)
+    assert r["sampled"] == {"keep_one_in": 10}
+    assert 0 < r["rows_changed"] < 2000
+    assert r["rows_same"] == 0  # every sampled row differs by construction
+
+
+def test_topo_order_parents_first():
+    edges = [{"from": "a", "to": "b"}, {"from": "b", "to": "c"}, {"from": "a", "to": "c"}]
+    assert D.topo_order({"a", "b", "c"}, edges) == ["a", "b", "c"]
+
+
+def test_topo_order_never_drops_cycle_members():
+    edges = [{"from": "a", "to": "b"}, {"from": "b", "to": "a"}]
+    assert set(D.topo_order({"a", "b"}, edges)) == {"a", "b"}
+
+
+def test_walk_skips_children_of_identical_parents():
+    edges = [{"from": "a", "to": "b"}, {"from": "a", "to": "c"}, {"from": "c", "to": "d"}]
+    status = {"a": "changed", "b": "identical", "c": "identical", "d": "changed"}
+    seen = []
+
+    def one(m):
+        seen.append(m)
+        return {"model": m, "status": status[m], "rows_changed": 0, "rows_added": 0,
+                "rows_removed": 0}
+
+    out = D.walk({"a", "b", "c", "d"}, edges, {"a"}, one)
+    # b and c are diffed (parent a changed); d is skipped because c is identical
+    assert seen == ["a", "b", "c"]
+    assert [s["model"] for s in out["skipped"]] == ["d"]
+    origin = {m["model"]: m["origin"] for m in out["models"]}
+    assert origin == {"a": "own", "b": "inherited", "c": "inherited"}
+    assert {m["model"]: m["inherited_from"] for m in out["models"]}["b"] == ["a"]
+
+
+def test_walk_diffs_modified_model_even_if_parents_identical():
+    out = D.walk({"a", "b"}, [{"from": "a", "to": "b"}], {"b"},
+                 lambda m: {"model": m, "status": "identical", "rows_changed": 0,
+                            "rows_added": 0, "rows_removed": 0})
+    assert [m["model"] for m in out["models"]] == ["b"]
+    assert out["skipped"][0]["model"] == "a"
+
+
+def test_build_payload_summary(con):
+    con.execute("create table prod.agg as select color, count(*) n from prod.dim_item group by 1")
+    con.execute("create table ci.agg as select color, count(*) n from ci.dim_item group by 1")
+    rels = {"dim_item": (("prod", "dim_item"), ("ci", "dim_item")),
+            "agg": (("prod", "agg"), ("ci", "agg"))}
+    out = D.build_datadiff_payload(
+        runner(con), models={"dim_item", "agg"},
+        edges=[{"from": "dim_item", "to": "agg"}], modified={"dim_item"},
+        relation_for=lambda m: rels[m], key_for=lambda m: {"dim_item": "item_no", "agg": "color"}[m],
+        dialect="duckdb")
+    assert out["enabled"] and out["summary"]["diffed"] == 2
+    agg = [m for m in out["models"] if m["model"] == "agg"][0]
+    assert agg["origin"] == "inherited" and agg["inherited_from"] == ["dim_item"]
+    assert agg["rows_added"] == 1  # 'navy' group appears
+
+
+# ── duplicate keys, "became empty", column causes ───────────────────────────────
+
+
+def test_identical_tables_with_a_duplicate_key_are_not_reported_as_changed(con):
+    con.execute("create table prod.d as select * from (values (1,'a'),(2,'b'),(2,'b2'),(3,'c')) x(id,v)")
+    con.execute("create table ci.d as select * from prod.d")
+    r = D.diff_model(runner(con), model="d", prod=("prod", "d"), ci=("ci", "d"),
+                     primary_key="id", dialect="duckdb")
+    assert r["status"] == "identical"
+    assert r["rows_changed"] == r["rows_added"] == r["rows_removed"] == 0
+
+
+def test_duplicate_keys_are_left_out_when_something_else_differs(con):
+    con.execute("create table prod.d as select * from (values (1,'a'),(2,'b'),(2,'b2'),(3,'c')) x(id,v)")
+    con.execute("create table ci.d as select * from (values (1,'a'),(2,'b'),(2,'b2'),(3,'C')) x(id,v)")
+    r = D.diff_model(runner(con), model="d", prod=("prod", "d"), ci=("ci", "d"),
+                     primary_key="id", dialect="duckdb")
+    assert r["dup_keys"] == {"prod": 1, "ci": 1}
+    assert (r["rows_same"], r["rows_changed"], r["rows_added"], r["rows_removed"]) == (1, 1, 0, 0)  # key 2 left out
+
+
+def test_duplicate_on_one_side_does_not_invent_added_or_removed_rows(con):
+    con.execute("create table prod.d as select * from (values (1,'a'),(2,'b')) x(id,v)")
+    con.execute("create table ci.d as select * from (values (1,'a'),(2,'b'),(2,'b')) x(id,v)")
+    r = D.diff_model(runner(con), model="d", prod=("prod", "d"), ci=("ci", "d"),
+                     primary_key="id", dialect="duckdb")
+    assert r["dup_keys"] == {"prod": 0, "ci": 1}
+    assert (r["rows_added"], r["rows_removed"], r["rows_changed"]) == (0, 0, 0)
+
+
+def test_real_change_is_still_found_next_to_a_duplicate_key(con):
+    con.execute("create table prod.d as select * from (values (1,'a'),(2,'b'),(2,'b2'),(3,'c')) x(id,v)")
+    con.execute("create table ci.d as select * from (values (1,'A'),(2,'b'),(2,'b2'),(3,'c')) x(id,v)")
+    r = D.diff_model(runner(con), model="d", prod=("prod", "d"), ci=("ci", "d"),
+                     primary_key="id", dialect="duckdb")
+    assert r["status"] == "changed" and r["rows_changed"] == 1 and r["dup_keys"]["prod"] == 1
+
+
+def test_unique_keys_report_no_dup_block(con):
+    r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"),
+                     ci=("ci", "dim_item"), primary_key="item_no", dialect="duckdb")
+    assert r["dup_keys"] is None
+
+
+def test_composite_duplicate_is_per_full_key(con):
+    con.execute("create table prod.c as select * from (values (1,'a',1),(1,'b',2),(1,'b',3)) x(x,y,v)")
+    con.execute("create table prod.c2 as select * from (values (1,'a',1),(1,'b',2),(1,'b',3),(2,'c',5)) x(x,y,v)")
+    con.execute("create table ci.c2 as select * from (values (1,'a',1),(1,'b',2),(1,'b',3),(2,'c',6)) x(x,y,v)")
+    r = D.diff_model(runner(con), model="c2", prod=("prod", "c2"), ci=("ci", "c2"),
+                     primary_key="x, y", dialect="duckdb")
+    assert r["dup_keys"] == {"prod": 1, "ci": 1}  # only (1,'b') repeats; (1,'a') and (2,'c') are unique
+    assert r["rows_same"] == 1 and r["rows_changed"] == 1
+
+
+def test_walk_does_not_skip_children_of_a_model_with_duplicate_keys():
+    def one(m):
+        base = {"model": m, "rows_changed": 0, "rows_added": 0, "rows_removed": 0}
+        return {**base, "status": "identical", "dup_keys": {"prod": 1, "ci": 0} if m == "a" else None}
+
+    out = D.walk({"a", "b"}, [{"from": "a", "to": "b"}], {"a"}, one)
+    assert [m["model"] for m in out["models"]] == ["a", "b"]  # b is checked, a's diff is not trustworthy
+
+
+def test_values_that_become_null_or_sentinel_are_counted(con):
+    con.execute("create table prod.s as select * from (values (1,'X'),(2,'Y'),(3,'Z'),(4,NULL),(5,'UNKNOWN'),(6,'W')) t(id,code)")
+    con.execute("create table ci.s as select * from (values (1,'X'),(2,NULL),(3,'UNKNOWN'),(4,'N'),(5,'NONE'),(6,'N/A')) t(id,code)")
+    r = D.diff_model(runner(con), model="s", prod=("prod", "s"), ci=("ci", "s"),
+                     primary_key="id", dialect="duckdb")
+    c = {x["name"]: x for x in r["columns"]}["code"]
+    assert c["changed_rows"] == 5  # ids 2,3,4,5,6
+    # 2: Y→NULL and 3: Z→UNKNOWN and 6: W→N/A become empty; 4 *leaves* NULL and
+    # 5 goes UNKNOWN→NONE (empty → empty) — neither counts.
+    assert c["to_empty"] == 3
+
+
+def test_to_empty_is_zero_for_ordinary_changes(con):
+    r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"),
+                     ci=("ci", "dim_item"), primary_key="item_no", dialect="duckdb")
+    assert {x["name"]: x for x in r["columns"]}["color"]["to_empty"] == 0
+
+
+def test_column_cause_points_at_the_changed_parent_column(con):
+    rels = {"dim_item": (("prod", "dim_item"), ("ci", "dim_item"))}
+    con.execute("create table prod.f as select item_no, color as shade from prod.dim_item")
+    con.execute("create table ci.f as select item_no, color as shade from ci.dim_item")
+    rels["f"] = (("prod", "f"), ("ci", "f"))
+    edges = {"f": [{"output_column": "shade", "source_table": "dbt_prod_marts.dim_item",
+                    "source_column": "color"},
+                   {"output_column": "shade", "source_table": "dbt_prod_marts.dim_item",
+                    "source_column": "price"}]}  # price did not change → not a cause
+    out = D.build_datadiff_payload(
+        runner(con), models={"dim_item", "f"}, edges=[{"from": "dim_item", "to": "f"}],
+        modified={"dim_item"}, relation_for=lambda m: rels[m], key_for=lambda m: "item_no",
+        dialect="duckdb", column_edges=edges)
+    f = [m for m in out["models"] if m["model"] == "f"][0]
+    shade = {c["name"]: c for c in f["columns"]}["shade"]
+    assert shade["caused_by"] == ["dim_item.color"]
+
+
+def test_column_without_matching_edge_has_no_cause(con):
+    out = D.build_datadiff_payload(
+        runner(con), models={"dim_item"}, edges=[], modified={"dim_item"},
+        relation_for=lambda m: (("prod", "dim_item"), ("ci", "dim_item")),
+        key_for=lambda m: "item_no", dialect="duckdb", column_edges={})
+    assert all("caused_by" not in c for c in out["models"][0]["columns"])
+
+
+# ── cheap hash check, rounding ───────────────────────────────────────────────────
+
+
+def counting_runner(con):
+    seen = []
+
+    def run(sql):
+        seen.append(sql)
+        cur = con.execute(sql)
+        names = [d[0] for d in cur.description]
+        return [dict(zip(names, row)) for row in cur.fetchall()]
+
+    run.seen = seen
+    return run
+
+
+def test_identical_tables_skip_the_join(con):
+    con.execute("create table prod.same as select * from prod.dim_item")
+    con.execute("create table ci.same as select * from prod.dim_item")
+    run = counting_runner(con)
+    r = D.diff_model(run, model="same", prod=("prod", "same"), ci=("ci", "same"),
+                     primary_key="item_no", dialect="duckdb")
+    assert r["status"] == "identical" and r["identical_by_hash"] is True
+    assert r["rows_same"] == 4 and all(c["status"] in ("key", "same") for c in r["columns"])
+    assert not any("full outer join" in q for q in run.seen)
+
+
+def test_a_single_changed_value_defeats_the_hash_shortcut(con):
+    con.execute("create table prod.one as select * from prod.dim_item")
+    con.execute("create table ci.one as select * from prod.dim_item")
+    con.execute("update ci.one set color = 'x' where item_no = 3")
+    run = counting_runner(con)
+    r = D.diff_model(run, model="one", prod=("prod", "one"), ci=("ci", "one"),
+                     primary_key="item_no", dialect="duckdb")
+    assert r["identical_by_hash"] is False and r["rows_changed"] == 1
+    assert any("full outer join" in q for q in run.seen)
+
+
+def test_row_order_does_not_matter_for_the_hash(con):
+    con.execute("create table prod.o as select * from prod.dim_item order by item_no")
+    con.execute("create table ci.o as select * from prod.dim_item order by item_no desc")
+    r = D.diff_model(runner(con), model="o", prod=("prod", "o"), ci=("ci", "o"),
+                     primary_key="item_no", dialect="duckdb")
+    assert r["identical_by_hash"] is True
+
+
+def test_a_swapped_pair_of_values_is_not_hidden_by_the_hash(con):
+    con.execute("create table prod.sw as select * from (values (1,'a'),(2,'b')) x(id,v)")
+    con.execute("create table ci.sw as select * from (values (1,'b'),(2,'a')) x(id,v)")
+    r = D.diff_model(runner(con), model="sw", prod=("prod", "sw"), ci=("ci", "sw"),
+                     primary_key="id", dialect="duckdb")
+    assert r["identical_by_hash"] is False and r["rows_changed"] == 2
+
+
+def test_float_noise_is_ignored_when_rounding_is_on(con):
+    con.execute("create table prod.f as select * from (values (1, 0.3::double),(2, 5.0::double)) x(id,amt)")
+    con.execute("create table ci.f as select * from (values (1, 0.1::double + 0.2::double),(2, 5.0::double)) x(id,amt)")
+    off = D.diff_model(runner(con), model="f", prod=("prod", "f"), ci=("ci", "f"),
+                       primary_key="id", dialect="duckdb")
+    on = D.diff_model(runner(con), model="f", prod=("prod", "f"), ci=("ci", "f"),
+                      primary_key="id", dialect="duckdb", round_decimals=4)
+    assert off["rows_changed"] == 1 and on["rows_changed"] == 0 and on["status"] == "identical"
+
+
+def test_rounding_still_reports_real_differences(con):
+    con.execute("create table prod.f as select * from (values (1, 0.3::double)) x(id,amt)")
+    con.execute("create table ci.f as select * from (values (1, 0.31::double)) x(id,amt)")
+    r = D.diff_model(runner(con), model="f", prod=("prod", "f"), ci=("ci", "f"),
+                     primary_key="id", dialect="duckdb", round_decimals=4)
+    assert r["rows_changed"] == 1
+
+
+def test_integer_columns_are_never_rounded(con):
+    con.execute("create table prod.i as select * from (values (1, 9007199254740993::bigint)) x(id,n)")
+    con.execute("create table ci.i as select * from (values (1, 9007199254740992::bigint)) x(id,n)")
+    r = D.diff_model(runner(con), model="i", prod=("prod", "i"), ci=("ci", "i"),
+                     primary_key="id", dialect="duckdb", round_decimals=4)
+    assert r["rows_changed"] == 1
+
+
+def test_generated_sql_parses_as_postgres():
+    """No Postgres here: at least make sure the Postgres flavour of every statement is valid SQL."""
+    sqlglot = pytest.importorskip("sqlglot")
+    shared = D.Cmp({"color": True, "price": True}, {"price"}, 4, "postgres")
+    for sql in (
+        D.build_summary_sql("prod.t", "ci.t", ["item_no"], shared),
+        D.build_sample_sql("prod.t", "ci.t", ["item_no"], shared, "changed", 10),
+        f"select count(*) as n, sum({D._row_hash(['a', 'b'], 't', 'postgres')}) as h from prod.t t",
+        f"select * from {D._without_dup_keys('prod.t', ['item_no'], ['prod.t', 'ci.t'])} z",
+    ):
+        sqlglot.parse_one(sql, read="postgres")
+
+
+# ── primary key detection ───────────────────────────────────────────────────────
+
+from ci_impact.keys import detect_primary_key, key_resolver  # noqa: E402
+
+
+def _test(attached, name, column=None, ns=None, kwargs=None):
+    return {"resource_type": "test", "attached_node": attached, "column_name": column,
+            "test_metadata": {"name": name, "namespace": ns, "kwargs": kwargs or {}}}
+
+
+def _manifest(model, tests=(), **node):
+    uid = "model.p.m"
+    n = {"resource_type": "model", "name": model, "unique_id": uid, "columns": {}, "constraints": [], **node}
+    return {"nodes": {uid: n, **{f"test.{i}": t for i, t in enumerate(tests)}}}
+
+
+def test_key_from_model_constraint_wins_over_everything():
+    m = _manifest("m", [_test("model.p.m", "unique", "other")],
+                  constraints=[{"type": "primary_key", "columns": ["a", "b"]}],
+                  columns={"c": {"constraints": [{"type": "primary_key"}]}})
+    assert key_resolver(m, {})("m") == ("a, b", "model_constraint")
+
+
+def test_key_from_column_constraints():
+    m = _manifest("m", columns={"id": {"constraints": [{"type": "primary_key"}]}, "x": {}})
+    assert key_resolver(m, {})("m") == ("id", "column_constraint")
+
+
+def test_key_from_unique_test_picks_first_column_in_model_order():
+    m = _manifest("m", [_test("model.p.m", "unique", "b"), _test("model.p.m", "unique", "a")],
+                  columns={"a": {}, "b": {}})
+    assert key_resolver(m, {})("m") == ("a", "unique_test")
+
+
+def test_key_from_dbt_utils_combination_test():
+    t = _test("model.p.m", "unique_combination_of_columns", ns="dbt_utils",
+              kwargs={"combination_of_columns": ["day", "store"]})
+    assert key_resolver(_manifest("m", [t]), {})("m") == ("day, store", "unique_combination_test")
+
+
+def test_tests_of_other_models_and_other_namespaces_are_ignored():
+    ts = [_test("model.p.other", "unique", "id"),
+          _test("model.p.m", "unique", "id", ns="elementary"),
+          _test("model.p.m", "unique_combination_of_columns", ns="other_pkg",
+                kwargs={"combination_of_columns": ["x"]})]
+    assert key_resolver(_manifest("m", ts), {})("m") == (None, None)
+
+
+def test_explicit_meta_and_config_override_detection():
+    m = _manifest("m", [_test("model.p.m", "unique", "id")], config={"meta": {"pr_impact_pk": "grain"}})
+    assert key_resolver(m, {})("m") == ("grain", "meta")
+    assert key_resolver(_manifest("m", [_test("model.p.m", "unique", "id")]), {"parity_keys": {"m": "k"}})("m") == ("k", "config")
+
+
+def test_unsafe_column_names_are_not_used_as_keys():
+    m = _manifest("m", [_test("model.p.m", "unique", "bad; drop")])
+    assert key_resolver(m, {})("m") == (None, None)
+
+
+def test_real_manifest_gets_a_key_for_almost_every_model():
+    import json
+    from pathlib import Path
+
+    p = next((x for x in (Path("target/manifest.json"),
+                          Path(__file__).resolve().parents[2] / "target/manifest.json",
+                          Path("/Users/lasse/Documents/clients/vantilburg/vt-dbt/target/manifest.json")) if x.exists()), None)
+    if p is None:
+        pytest.skip("no compiled manifest on this machine")
+    manifest = json.loads(p.read_text())
+    resolve = key_resolver(manifest, {})
+    names = [n["name"] for n in manifest["nodes"].values() if n["resource_type"] == "model"]
+    keyed = [m for m in names if resolve(m)[0]]
+    assert len(keyed) / len(names) > 0.5, (len(keyed), len(names))
+
+
+def test_hash_shortcut_also_applies_when_rounding_is_on(con):
+    con.execute("create table prod.rs as select * from prod.dim_item")
+    con.execute("create table ci.rs as select * from prod.dim_item")
+    r = D.diff_model(runner(con), model="rs", prod=("prod", "rs"), ci=("ci", "rs"),
+                     primary_key="item_no", dialect="duckdb", round_decimals=4)
+    assert r["identical_by_hash"] is True
+
+
+# ── code behind the diff ────────────────────────────────────────────────────────
+
+RAW_DIFF = """diff --git a/models/m.sql b/models/m.sql
+index 1..2 100644
+--- a/models/m.sql
++++ b/models/m.sql
+@@ -1,3 +1,3 @@
+ select
+--- a comment that was deleted
+-    a
++    b
+"""
+
+
+def test_clean_diff_drops_file_headers_but_keeps_deleted_sql_comments():
+    out, cut = D.clean_sql_diff(RAW_DIFF)
+    assert out.splitlines()[0].startswith("@@") and not cut
+    assert "diff --git" not in out and "+++ b/models/m.sql" not in out
+    assert "--- a comment that was deleted" in out  # a removed '-- …' line, not a header
+
+
+def test_clean_diff_caps_very_long_diffs_and_handles_empty():
+    out, cut = D.clean_sql_diff("@@ -1 +1 @@\n" + "\n".join(f"+l{i}" for i in range(D.MAX_DIFF_LINES + 50)))
+    assert cut and len(out.splitlines()) == D.MAX_DIFF_LINES
+    assert D.clean_sql_diff(None) == (None, False) and D.clean_sql_diff("not a diff") == (None, False)
+
+
+def test_code_is_attached_to_models_and_to_changed_columns_only(con):
+    rels = {"dim_item": (("prod", "dim_item"), ("ci", "dim_item"))}
+    con.execute("create table prod.f as select item_no, color as shade, price from prod.dim_item")
+    con.execute("create table ci.f as select item_no, color as shade, price from ci.dim_item")
+    rels["f"] = (("prod", "f"), ("ci", "f"))
+    edges = {"f": [{"output_column": "shade", "source_table": "dbt_prod_marts.dim_item",
+                    "source_column": "color", "transformation": "derived",
+                    "expression": "upper(color)"},
+                   {"output_column": "price", "source_table": "dbt_prod_marts.dim_item",
+                    "source_column": "price", "transformation": "passthrough", "expression": ""}]}
+    out = D.build_datadiff_payload(
+        runner(con), models={"dim_item", "f"}, edges=[{"from": "dim_item", "to": "f"}],
+        modified={"dim_item"}, relation_for=lambda m: rels[m], key_for=lambda m: "item_no",
+        dialect="duckdb", column_edges=edges,
+        model_code={"dim_item": {"path": "models/dim_item.sql", "sql_diff": RAW_DIFF}})
+    by = {m["model"]: m for m in out["models"]}
+    assert by["dim_item"]["code"]["sql_diff"].startswith("@@")
+    assert by["dim_item"]["code"]["path"] == "models/dim_item.sql"
+    assert by["f"]["code"]["sql_diff"] is None  # not edited → no SQL change to show
+    cols = {c["name"]: c for c in by["f"]["columns"]}
+    assert cols["shade"]["code"] == {"kind": "derived", "expression": "upper(color)", "sources": ["dim_item.color"]}
+    assert "code" not in cols["price"]  # price did not change → no code attached
+    assert "code" not in cols["item_no"]
+
+
+def test_long_expressions_are_truncated():
+    block = {"models": [{"model": "m", "columns": [{"name": "c", "status": "changed"}]}]}
+    D.annotate_code(block, {"m": [{"output_column": "c", "source_column": "x", "source_table": "t",
+                                   "transformation": "derived", "expression": "x" * 5000}]}, {})
+    assert len(block["models"][0]["columns"][0]["code"]["expression"]) == D.MAX_EXPR_CHARS
+
+
+def test_new_file_diff_keeps_only_the_hunk():
+    raw = """diff --git a/m.sql b/m.sql
+new file mode 100644
+index 0000000..abc
+--- /dev/null
++++ b/m.sql
+@@ -0,0 +1,2 @@
++select 1
++from t
+"""
+    out, cut = D.clean_sql_diff(raw)
+    assert out == "@@ -0,0 +1,2 @@\n+select 1\n+from t" and not cut
+
+
+def test_full_sql_is_only_attached_when_there_is_no_diff_and_is_capped():
+    block = {"models": [{"model": "a", "columns": []}, {"model": "b", "columns": []}]}
+    D.annotate_code(block, {}, {
+        "a": {"path": "a.sql", "sql_diff": RAW_DIFF, "sql": "select 1"},
+        "b": {"path": "b.sql", "sql_diff": None, "sql": "x" * (D.MAX_SQL_CHARS + 10)},
+    })
+    a, b = (m["code"] for m in block["models"])
+    assert a["sql"] is None and a["sql_diff"]            # the diff already says it
+    assert len(b["sql"]) == D.MAX_SQL_CHARS and b["sql_truncated"] is True
+
+
+def test_a_model_without_a_ci_relation_is_an_error_row_not_a_crash(con):
+    def relation_for(m):
+        if m == "missing":
+            raise RuntimeError("not built in slim-CI (no CI relation) — cannot diff")
+        return ("prod", "dim_item"), ("ci", "dim_item")
+
+    out = D.build_datadiff_payload(
+        runner(con), models={"dim_item", "missing"}, edges=[{"from": "dim_item", "to": "missing"}],
+        modified={"dim_item", "missing"}, relation_for=relation_for, key_for=lambda m: "item_no", dialect="duckdb")
+    by = {m["model"]: m for m in out["models"]}
+    assert by["missing"]["status"] == "error" and "not built" in by["missing"]["error"]
+    assert by["dim_item"]["status"] == "changed"  # the other model is still diffed
+    assert out["summary"]["errors"] == 1
+
+
+# ── ignored (volatile) columns ──────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("sql,expected", [
+    ("select current_timestamp as modified_at from t", ["modified_at"]),
+    ("select now() as loaded, 1 as x", ["loaded"]),
+    ("select CURRENT_TIMESTAMP::timestamp as ts, clock_timestamp() AS built", ["built", "ts"]),
+    ("select current_timestamp(0) as t0", ["t0"]),
+    ("select max(current_timestamp) as m", []),        # not a plain build-time column
+    ("select my_now() as z, xcurrent_timestamp as y", []),   # only the real functions, not look-alikes
+    ("select order_date as modified_at from t", []),   # a real source column of that name
+    ("-- current_timestamp as note\\nselect 1 as a", ["note"]),  # commented text is still text: harmless, listed
+    (None, []),
+])
+def test_volatile_columns_are_found_in_sql(sql, expected):
+    assert D.volatile_columns(sql) == expected
+
+
+def test_a_build_time_column_does_not_hide_the_real_diff(con):
+    con.execute("create table prod.v as select i as id, 'a' as v, timestamp '2026-01-01' as modified_at from range(1,101) t(i)")
+    con.execute("create table ci.v as select i as id, case when i <= 7 then 'b' else 'a' end as v, now()::timestamp as modified_at from range(1,101) t(i)")
+    plain = D.diff_model(runner(con), model="v", prod=("prod", "v"), ci=("ci", "v"), primary_key="id", dialect="duckdb")
+    ign = D.diff_model(runner(con), model="v", prod=("prod", "v"), ci=("ci", "v"), primary_key="id", dialect="duckdb",
+                       exclude_columns={"modified_at": "build time — changes on every run"})
+    assert plain["rows_changed"] == 100 and plain["rows_same"] == 0      # the noise
+    assert ign["rows_changed"] == 7 and ign["rows_same"] == 93            # the truth
+    st = {c["name"]: c for c in ign["columns"]}
+    assert st["modified_at"]["status"] == "ignored" and "build time" in st["modified_at"]["reason"]
+    assert st["v"]["changed_rows"] == 7
+
+
+def test_ignored_column_alone_makes_tables_identical(con):
+    con.execute("create table prod.w as select i as id, 'a' as v, timestamp '2026-01-01' as modified_at from range(1,51) t(i)")
+    con.execute("create table ci.w as select i as id, 'a' as v, now()::timestamp as modified_at from range(1,51) t(i)")
+    r = D.diff_model(runner(con), model="w", prod=("prod", "w"), ci=("ci", "w"), primary_key="id", dialect="duckdb",
+                     exclude_columns={"modified_at": "build time"})
+    assert r["status"] == "identical" and r["identical_by_hash"] is True and r["rows_same"] == 50
+    assert {c["name"]: c["status"] for c in r["columns"]}["modified_at"] == "ignored"
+
+
+def test_ignoring_a_column_that_does_not_exist_is_harmless(con):
+    r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"), ci=("ci", "dim_item"),
+                     primary_key="item_no", dialect="duckdb", exclude_columns={"no_such_column": "x"})
+    assert r["rows_changed"] == 1
+
+
+def test_a_key_column_cannot_be_ignored_into_a_crash(con):
+    r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"), ci=("ci", "dim_item"),
+                     primary_key="item_no", dialect="duckdb", exclude_columns={"item_no": "oops"})
+    assert r["status"] in ("no_key", "error", "changed")  # no exception escapes
+
+
+def test_changed_column_lists_old_to_new_value_counts(con):
+    con.execute("update prod.dim_item set color = 'red' where item_no = 3")  # 3: red → green, 2: blue → navy
+    con.execute("update prod.dim_item set color = 'red' where item_no = 2")  # 2: red → navy
+    r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"),
+                     ci=("ci", "dim_item"), primary_key="item_no", dialect="duckdb")
+    color = {c["name"]: c for c in r["columns"]}["color"]
+    assert sorted((t["old"], t["new"], t["rows"]) for t in color["transitions"]) == [
+        ("red", "green", 1), ("red", "navy", 1)]
+    assert "transitions" not in {c["name"]: c for c in r["columns"]}["price"]
+
+
+def test_transitions_are_capped_to_the_most_common_pairs(con):
+    con.execute("create table prod.t as select i as id, 'a' as v from range(10) r(i)")
+    con.execute("create table ci.t as select i as id, 'v' || cast(i as varchar) as v from range(10) r(i)")
+    r = D.diff_model(runner(con), model="t", prod=("prod", "t"), ci=("ci", "t"),
+                     primary_key="id", dialect="duckdb")
+    assert len({c["name"]: c for c in r["columns"]}["v"]["transitions"]) == D.TRANSITIONS_PER_COLUMN
+
+
+def test_changed_column_carries_a_before_after_profile(con):
+    r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"),
+                     ci=("ci", "dim_item"), primary_key="item_no", dialect="duckdb")
+    cols = {c["name"]: c for c in r["columns"]}
+    prof = cols["color"]["profile"]
+    assert prof["prod"] == {"kind": "text", "n": 4, "distinct": 3, "nulls": 0}
+    assert prof["ci"]["distinct"] == 3 and prof["ci"]["n"] == 4
+    assert "profile" not in cols["price"]
+
+
+def test_boolean_and_number_profiles(con):
+    con.execute("create table prod.b as select i as id, i < 8 as flag, i * 1.5 as amt from range(10) r(i)")
+    con.execute("create table ci.b as select i as id, i < 2 as flag, i * 2.0 as amt from range(10) r(i)")
+    r = D.diff_model(runner(con), model="b", prod=("prod", "b"), ci=("ci", "b"), primary_key="id", dialect="duckdb")
+    cols = {c["name"]: c for c in r["columns"]}
+    assert (cols["flag"]["profile"]["prod"]["true"], cols["flag"]["profile"]["ci"]["true"]) == (8, 2)
+    assert cols["amt"]["profile"]["prod"]["sm"] == 67.5 and cols["amt"]["profile"]["ci"]["sm"] == 90.0
+
+
+def test_build_time_of_both_sides_is_read_from_the_ignored_column(con):
+    con.execute("alter table prod.dim_item add column loaded_at timestamp default timestamp '2026-10-01 00:00:00'")
+    con.execute("alter table ci.dim_item add column loaded_at timestamp default timestamp '2026-11-01 08:30:00'")
+    r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"), ci=("ci", "dim_item"),
+                     primary_key="item_no", dialect="duckdb",
+                     exclude_columns={"loaded_at": "build time — changes on every run"})
+    assert r["built"] == {"column": "loaded_at", "prod": "2026-10-01T00:00:00", "ci": "2026-11-01T08:30:00"}
+
+
+def test_build_time_is_none_without_a_build_column(con):
+    r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"),
+                     ci=("ci", "dim_item"), primary_key="item_no", dialect="duckdb")
+    assert r["built"] is None
+
+
+def test_row_hash_postgres_avoids_100_arg_limit():
+    expr = D._row_hash([f"c{i}" for i in range(120)], "t", "postgres")
+    assert "concat_ws('|', VARIADIC array[" in expr
+    assert 'coalesce(cast(t."c119" as text),' in expr

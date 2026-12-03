@@ -1,0 +1,68 @@
+{
+  "metadata": {
+    "project_name": "vantilburg_dwh"
+  },
+  "nodes": {
+    "model.vantilburg_dwh.dim_fixture": {
+      "name": "dim_fixture",
+      "resource_type": "model",
+      "package_name": "vantilburg_dwh",
+      "tags": [],
+      "columns": {
+        "id": {
+          "name": "id",
+          "data_type": "text"
+        },
+        "label": {
+          "name": "label",
+          "data_type": "text"
+        }
+      },
+      "checksum": {
+        "name": "sha256",
+        "checksum": "base1"
+      },
+      "depends_on": {
+        "nodes": []
+      },
+      "config": {
+        "materialized": "table",
+        "contract": {
+          "enforced": true
+        }
+      },
+      "original_file_path": "models/fixture/dim_fixture.sql"
+    },
+    "model.vantilburg_dwh.removed_fixture": {
+      "name": "removed_fixture",
+      "resource_type": "model",
+      "package_name": "vantilburg_dwh",
+      "tags": [],
+      "columns": {
+        "id": {
+          "name": "id",
+          "data_type": "text"
+        }
+      },
+      "checksum": {
+        "name": "sha256",
+        "checksum": "rem1"
+      },
+      "depends_on": {
+        "nodes": []
+      },
+      "config": {
+        "materialized": "view",
+        "contract": {
+          "enforced": false
+        }
+      },
+      "original_file_path": "models/fixture/removed_fixture.sql"
+    }
+  },
+  "child_map": {
+    "model.vantilburg_dwh.dim_fixture": [],
+    "model.vantilburg_dwh.removed_fixture": []
+  },
+  "exposures": {}
+}

@@ -1,0 +1,169 @@
+"""Unit tests for Dutch AI summary enrichment (scripts/ci/ci_impact/enrich_ai.py)."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from ci_impact import enrich_ai as A
+
+
+def _fresh_payload() -> dict:
+    return {
+        "models": [{"name": "dim_item", "path": "models/marts/core/dim_item.sql"}],
+        "datadiff": {
+            "enabled": True,
+            "models": [
+                {
+                    "model": "dim_item",
+                    "status": "changed",
+                    "origin": "own",
+                    "key": "item_no",
+                    "rows_prod": 1200,
+                    "rows_ci": 1203,
+                    "rows_same": 1085,
+                    "rows_changed": 103,
+                    "rows_added": 15,
+                    "rows_removed": 12,
+                    "code": {"path": "models/marts/core/dim_item.sql", "sql_diff": "@@ -1 +1 @@\n+select 1"},
+                    "columns": [
+                        {"name": "item_no", "status": "key"},
+                        {"name": "sku", "status": "same"},
+                        {"name": "artikelgroep_name", "status": "changed", "changed_rows": 100, "pct_same": 91.5},
+                    ],
+                    "rows": [{"key": "3", "kind": "changed", "cells": {"artikelgroep_name": {"old": "Schoenen", "new": "Sneakers"}}}],
+                },
+                {"model": "mart_item_outlet", "status": "new", "origin": "new", "columns": [{"name": "item_no", "status": "added"}]},
+                {"model": "fct_sales_line", "status": "changed", "origin": "inherited", "inherited_from": ["dim_item"], "columns": [{"name": "amt_net", "status": "changed", "changed_rows": 50}]},
+                {"model": "agg_sales_daily_group", "status": "changed", "origin": "inherited", "inherited_from": ["fct_sales_line"], "columns": [{"name": "amt_net", "status": "changed", "changed_rows": 10}]},
+                {"model": "exp_sales_feed", "status": "identical", "origin": "inherited", "columns": []},
+            ],
+            "skipped": [],
+        },
+    }
+
+
+def test_extract_sql_header_keeps_doc_and_strips_fmt_directives():
+    sql = (
+        "{{ config(materialized='table') }}\n"
+        "-- Feitentabel: één rij per weborder.\n"
+        "-- fmt: off\n"
+        "-- | Kolom | Betekenis |\n"
+        "-- fmt: on\n"
+        "with base as (select 1)\n"
+        "-- trailing comment not part of header\n"
+        "select * from base\n"
+    )
+    hdr = A.extract_sql_header(sql)
+    assert hdr == "Feitentabel: één rij per weborder.\n| Kolom | Betekenis |"
+
+
+def test_needs_ai_summary_filters_identical_and_not_built_models():
+    assert A.needs_ai_summary({"status": "changed"}) is True
+    assert A.needs_ai_summary({"status": "new"}) is True
+    assert A.needs_ai_summary({"status": "identical"}) is False
+    assert A.needs_ai_summary({"status": "identical", "dup_keys": {"prod": 2, "ci": 0}}) is True
+    assert A.needs_ai_summary({"status": "error"}) is False
+    assert A.needs_ai_summary({"status": "no_key", "rows_prod": 10, "rows_ci": 12}) is True
+    assert A.needs_ai_summary({"status": "no_key", "rows_prod": 10, "rows_ci": 10, "columns": []}) is False
+
+
+def test_batch_models_isolates_wide_models_and_packs_small_ones():
+    small = [{"model": f"m_{i}", "hot_columns": [{"name": "c1"}, {"name": "c2"}]} for i in range(5)]
+    wide = [{"model": "wide_exp", "hot_columns": [{"name": f"c_{i}"} for i in range(38)]}]
+    batches = A.batch_models([small[0], wide[0], *small[1:]])
+    assert [[x["model"] for x in b] for b in batches] == [
+        ["m_0"],
+        ["wide_exp"],
+        ["m_1", "m_2", "m_3", "m_4"],
+    ]
+
+
+def test_parse_claude_stdout_handles_structured_output_and_fenced_result():
+    expected = {"models": [{"model": "dim_item", "summary": "Kort.", "columns": []}]}
+    assert A._parse_claude_stdout(json.dumps({"structured_output": expected})) == expected
+    fenced = "```json\n" + json.dumps(expected) + "\n```"
+    assert A._parse_claude_stdout(json.dumps({"result": fenced})) == expected
+    with pytest.raises(RuntimeError, match="quota"):
+        A._parse_claude_stdout(json.dumps({"is_error": True, "result": "quota exceeded"}))
+
+
+def test_sanitized_env_strips_secrets_and_loads_token_file(monkeypatch, tmp_path: Path):
+    tok = tmp_path / "oauth-token"
+    tok.write_text("oauth-secret-123\n")
+    monkeypatch.setenv("DBT_PASSWORD_PRD", "super-secret")
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_secret")
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    monkeypatch.setenv("CLAUDE_TOKEN_FILE", str(tok))
+
+    env = A._sanitized_claude_env()
+    assert "DBT_PASSWORD_PRD" not in env
+    assert "GITHUB_TOKEN" not in env
+    assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "oauth-secret-123"
+
+
+def test_enrich_payload_populates_summaries_and_is_idempotent(monkeypatch):
+    monkeypatch.delenv("CI_IMPACT_SKIP_AI", raising=False)
+    payload = _fresh_payload()
+    calls: list[str] = []
+
+    def fake_runner(prompt: str) -> dict:
+        calls.append(prompt)
+        body = json.loads(prompt.split("\n\n", 1)[1])
+        return {
+            "models": [
+                {
+                    "model": m["model"],
+                    "summary": f"Samenvatting voor `{m['model']}`.",
+                    "columns_summary": f"Kolomuitleg voor `{m['model']}`.",
+                    "rows_summary": f"Rijuitleg voor `{m['model']}`.",
+                    "code_summary": f"Codeuitleg voor `{m['model']}`.",
+                    "lineage_summary": f"Lineageuitleg voor `{m['model']}`.",
+                    "columns": [
+                        {"name": c["name"], "explanation": f"Uitleg bij `{c['name']}`."}
+                        for c in m["hot_columns"]
+                    ],
+                }
+                for m in body["models_to_explain"]
+            ]
+        }
+
+    meta = A.enrich_payload_with_ai(payload, runner=fake_runner)
+    assert meta["enabled"] is True
+    assert meta["models_summarized"] == 4
+    assert len(calls) == 1
+
+    by_name = {m["model"]: m for m in payload["datadiff"]["models"]}
+    assert by_name["dim_item"]["ai_summary"] == "Samenvatting voor `dim_item`."
+    assert by_name["dim_item"]["ai_columns_summary"] == "Kolomuitleg voor `dim_item`."
+    assert by_name["dim_item"]["ai_rows_summary"] == "Rijuitleg voor `dim_item`."
+    assert by_name["dim_item"]["ai_code_summary"] == "Codeuitleg voor `dim_item`."
+    assert by_name["dim_item"]["ai_lineage_summary"] == "Lineageuitleg voor `dim_item`."
+    cols = {c["name"]: c for c in by_name["dim_item"]["columns"]}
+    assert cols["artikelgroep_name"]["ai_explanation"] == "Uitleg bij `artikelgroep_name`."
+    assert "ai_explanation" not in cols["sku"]  # unchanged column stays untouched
+    assert "ai_summary" not in by_name["exp_sales_feed"]  # identical model skipped
+
+    # Second run without --force skips already-summarized models (zero new LLM calls)
+    meta2 = A.enrich_payload_with_ai(payload, runner=fake_runner)
+    assert meta2["enabled"] is True
+    assert len(calls) == 1
+
+    # With force=True and only_model, only that model is re-run
+    A.enrich_payload_with_ai(payload, only_model="fct_sales_line", force=True, runner=fake_runner)
+    assert len(calls) == 2
+
+
+def test_enrich_payload_fails_soft_on_skip_env_or_runner_error(monkeypatch):
+    payload = _fresh_payload()
+    monkeypatch.setenv("CI_IMPACT_SKIP_AI", "1")
+    meta = A.enrich_payload_with_ai(payload, runner=lambda _: {"models": []})
+    assert meta["enabled"] is False and "CI_IMPACT_SKIP_AI" in meta["reason"]
+
+    monkeypatch.delenv("CI_IMPACT_SKIP_AI", raising=False)
+    meta_err = A.enrich_payload_with_ai(
+        payload,
+        runner=lambda _: (_ for _ in ()).throw(RuntimeError("auth expired")),
+    )
+    assert meta_err["enabled"] is False and "auth expired" in meta_err["reason"]

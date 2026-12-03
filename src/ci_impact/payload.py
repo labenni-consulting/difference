@@ -1,0 +1,344 @@
+"""Composition root for the CI-impact payload.
+
+Assembles the impact payload from the cohesive helper modules and re-exports
+their public functions so sibling modules (report, parity, enrich_*) can import
+everything from ``ci_impact.payload`` in one place.
+"""
+from __future__ import annotations
+
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from .labels import CI_EXCLUDE_TAG, ROW_DELTA_RISK_THRESHOLD, payload_labels
+from .types import ImpactPayload, RiskBlock
+from .incremental_gate import build_incremental_full_refresh_gate
+
+from .manifest import (
+    load_manifest, model_nodes, child_map, checksum_by_name, directly_modified,
+    closure, node_tags, node_consumers, unique_id_for_model,
+    model_edges_in_dag, parent_models_in_dag, materialized_for_model, _node_by_name,
+)
+from .warehouse import (
+    pg_schema_table, relation_exists, row_count, build_row_stats,
+)
+from .analysis import (
+    column_lineage_for_model, column_changes_for_model, tests_for_closure,
+    contract_changes_for_model, removed_models, exposures_impact, tested_columns,
+    build_status_from_run_results, git_diff_for_path,
+    current_branch, current_commit_sha, current_worktree,
+)
+from .urls import (
+    docglow_base_url, model_docglow_urls, lineage_subgraph_url,
+)
+
+CONFIG_PATH = Path(__file__).resolve().parent.parent / "pr_impact_config.yml"
+
+
+def _find_config_path() -> Path | None:
+    if env := os.environ.get("CI_IMPACT_CONFIG"):
+        p = Path(env)
+        if p.exists():
+            return p
+    root = Path(os.environ.get("CI_IMPACT_ROOT") or Path.cwd())
+    for candidate in (
+        root / "scripts" / "ci" / "pr_impact_config.yml",
+        root / "pr_impact_config.yml",
+        CONFIG_PATH,
+    ):
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def load_config() -> dict[str, Any]:
+    path = _find_config_path()
+    if path is not None:
+        return yaml.safe_load(path.read_text()) or {}
+    return {}
+
+
+def risk_verdict(
+    *,
+    models_payload: list[dict[str, Any]],
+    tests_payload: dict[str, Any],
+    removed: list[dict[str, Any]],
+    exposures: list[dict[str, Any]],
+    untested_new: list[dict[str, Any]],
+    row_stats: list[dict[str, Any]],
+    incremental_gate: dict[str, Any] | None = None,
+) -> RiskBlock:
+    """Synthesize the strongest impact signals into one triage badge."""
+    reasons: list[str] = []
+    level = "low"
+    breaking_models = [
+        m["name"]
+        for m in models_payload
+        if (m.get("contract_changes") or {}).get("enforced")
+        and (m.get("contract_changes") or {}).get("breaking")
+    ]
+    if breaking_models:
+        level = "high"
+        reasons.append("Breaking contract change on " + ", ".join(breaking_models))
+    build_errors = [
+        m["name"]
+        for m in models_payload
+        if (m.get("build") or {}).get("status") in ("error", "fail")
+    ]
+    if build_errors:
+        level = "high"
+        reasons.append("CI build failed: " + ", ".join(build_errors))
+    if tests_payload.get("have_status") and tests_payload.get("failed"):
+        level = "high"
+        reasons.append(f"{tests_payload['failed']} check(s) failed")
+    if removed:
+        level = "high"
+        reasons.append("Removed model(s): " + ", ".join(r["name"] for r in removed))
+    if exposures:
+        level = "medium" if level == "low" else level
+        reasons.append(f"{len(exposures)} Power BI exposure(s) downstream")
+    if untested_new:
+        level = "medium" if level == "low" else level
+        cols = ", ".join(f"{u['model']}.{c}" for u in untested_new for c in u["columns"])
+        reasons.append("New column(s) without checks: " + cols)
+    for rs in row_stats:
+        d, pn = rs.get("delta"), rs.get("prod_rows")
+        if d is not None and pn and abs(d) / pn > ROW_DELTA_RISK_THRESHOLD:
+            level = "medium" if level == "low" else level
+            reasons.append(f"Row count Δ >10% on {rs['model']}")
+            break
+    gate = incremental_gate or {}
+    if gate.get("triggered"):
+        level = "medium" if level == "low" else level
+        incr = ", ".join(gate.get("incremental_modified") or [])
+        reason = (
+            "Incremental model(s) changed — confirm full-refresh if "
+            f"values/meaning changed: {incr}"
+        )
+        consumers = gate.get("consumer_downstream") or []
+        if consumers:
+            shown = ", ".join(consumers[:8])
+            if len(consumers) > 8:
+                shown += ", …"
+            reason += f" (consumer exports in impact: {shown})"
+        reasons.append(reason)
+    return {"level": level, "reasons": reasons or ["No high-risk signals detected."]}
+
+
+def build_impact_payload(
+    *,
+    pr_number: str,
+    baseline_manifest: Path,
+    current_manifest: Path,
+    pg_dsn: str | None,
+    force: bool,
+    run_results_path: Path | None = None,
+    prod_baseline_manifest: Path | None = None,
+) -> ImpactPayload | None:
+    cfg = load_config()
+    pilot_tag = cfg.get("pilot_tag", "pr_impact_pilot")
+    pilot_only = cfg.get("pilot_only", False)
+    max_depth = int(cfg.get("max_downstream_depth", 6))
+
+    baseline = load_manifest(baseline_manifest)
+    current = load_manifest(current_manifest)
+    # The diff baseline (baseline_manifest) is the main-HEAD manifest — generated by
+    # `dbt parse`, so its relation_names point at a parse-only placeholder schema
+    # (dbt_ci_parse_only_*), NOT dbt_prod_*. That is fine for the "what changed"
+    # diff (checksums/columns) but useless for parity, which must resolve the PROD
+    # relation to compare prod-vs-CI. Use a real prod baseline for parity's prod
+    # side when supplied; otherwise fall back to the diff baseline (back-compat).
+    prod_baseline = (
+        load_manifest(prod_baseline_manifest) if prod_baseline_manifest else baseline
+    )
+
+    modified = directly_modified(baseline, current)
+    if not modified:
+        return None
+
+    impact_models = closure(current, modified, max_depth)
+
+    if pilot_only and not force:
+        tagged = {m for m in impact_models if pilot_tag in node_tags(current, m)}
+        if not tagged:
+            return None
+        impact_models = closure(current, tagged & modified or tagged, max_depth)
+
+    # Modified + downstream closure only — no upstream parents in the impact view.
+    dag_models = set(impact_models)
+    prod_prefix = cfg.get("prod_schema_prefix", "dbt_prod")
+    ci_prefix = cfg.get("ci_schema_prefix_template", "dbt_ci_{pr_number}").format(
+        pr_number=pr_number
+    )
+
+    row_stats: list[dict[str, Any]] = []
+    stats_error: str | None = None
+    if pg_dsn:
+        row_stats, stats_error = build_row_stats(
+            # Resolve the PROD relation from the real prod baseline, not the
+            # parse-only main-manifest diff baseline (whose relation_names point
+            # at dbt_ci_parse_only_*). Same fix as parity — otherwise prod rows
+            # and the Δ are blank for existing models.
+            baseline=prod_baseline,
+            current=current,
+            dag_models=dag_models,
+            impact_models=impact_models,
+            modified=modified,
+            prod_prefix=prod_prefix,
+            ci_prefix=ci_prefix,
+            pg_dsn=pg_dsn,
+        )
+
+    run_results: dict[str, Any] | None = None
+    if run_results_path and run_results_path.exists():
+        try:
+            run_results = json.loads(run_results_path.read_text())
+        except Exception:  # noqa: BLE001
+            run_results = None
+    build_status = build_status_from_run_results(run_results)
+    tested = tested_columns(current)
+    base_ref = cfg.get("git_base_ref", "origin/main")
+    root = os.environ.get("CI_IMPACT_ROOT") or str(Path(current_manifest).resolve().parent.parent)
+
+    models_payload: list[dict[str, Any]] = []
+    untested_new: list[dict[str, Any]] = []
+    for name in sorted(dag_models):
+        uid = unique_id_for_model(current, name)
+        in_closure = name in impact_models
+        is_modified = name in modified
+        col_changes = (
+            column_changes_for_model(baseline, current, name) if is_modified else None
+        )
+        contract = (
+            contract_changes_for_model(baseline, current, name)
+            if is_modified
+            else None
+        )
+        diff_path = (_node_by_name(current, name) or {}).get("original_file_path")
+        if is_modified and col_changes and col_changes.get("added"):
+            missing = [c for c in col_changes["added"] if (name, c) not in tested]
+            if missing:
+                untested_new.append({"model": name, "columns": missing})
+        models_payload.append(
+            {
+                "name": name,
+                "unique_id": uid,
+                "path": diff_path,
+                "modified": is_modified,
+                "in_closure": in_closure,
+                "materialized": materialized_for_model(current, name),
+                "tags": sorted(node_tags(current, name)),
+                "consumers": node_consumers(current, name),
+                "parent_models": parent_models_in_dag(current, name, dag_models),
+                "docglow": model_docglow_urls(cfg, current, name, pr_number),
+                "column_changes": col_changes,
+                "contract_changes": contract,
+                "build": build_status.get(name),
+                "sql_diff": git_diff_for_path(diff_path, base_ref, root)
+                if is_modified
+                else None,
+                "column_edges": column_lineage_for_model(current, name)
+                if (in_closure or is_modified)
+                else [],
+            }
+        )
+
+    tests_payload = tests_for_closure(current, impact_models | modified, run_results)
+    exposures = exposures_impact(current, modified | impact_models)
+    removed = removed_models(baseline, current)
+    incremental_gate = build_incremental_full_refresh_gate(
+        models_payload,
+        impact_models=impact_models,
+        exposures=exposures,
+    )
+
+    base = docglow_base_url(cfg, pr_number)
+
+    # docglow's pinned-subgraph explorer is layered-only; its DAG toggle lives on
+    # the per-model lineage view. Point the embedded impact view at the per-model
+    # DAG of the downstream-most changed model (the impact endpoint) so it renders
+    # as a focused topological graph rather than swimlanes.
+    primary_candidates = sorted(modified & impact_models) or sorted(
+        modified & dag_models
+    )
+    primary_lineage_url = lineage_subgraph_url(cfg, current, dag_models, pr_number)
+    if primary_candidates:
+        primary_urls = model_docglow_urls(cfg, current, primary_candidates[0], pr_number)
+        primary_lineage_url = primary_urls.get("lineage", primary_lineage_url)
+
+    datadiff_payload: dict[str, Any] | None = None
+    if pg_dsn:
+        try:
+            from .enrich_datadiff import build as build_datadiff
+
+            datadiff_payload = build_datadiff(
+                {
+                    "dag_models": sorted(dag_models),
+                    "model_edges": model_edges_in_dag(current, dag_models),
+                    "modified": sorted(modified & dag_models),
+                    "models": models_payload,
+                },
+                pr=pr_number,
+                baseline=prod_baseline,
+                current=current,
+                dsn=pg_dsn,
+            )
+        except Exception as exc:  # noqa: BLE001
+            datadiff_payload = {"enabled": False, "reason": str(exc), "models": [], "skipped": []}
+
+    risk = risk_verdict(
+        models_payload=models_payload,
+        tests_payload=tests_payload,
+        removed=removed,
+        exposures=exposures,
+        untested_new=untested_new,
+        row_stats=row_stats,
+        incremental_gate=incremental_gate,
+    )
+
+    repo = os.environ.get("GITHUB_REPOSITORY") or cfg.get(
+        "github_repo", ""
+    )
+
+    modified_in_dag = sorted(modified & dag_models)
+    ci_excluded_modified = sorted(
+        m["name"]
+        for m in models_payload
+        if m.get("modified") and CI_EXCLUDE_TAG in (m.get("tags") or [])
+    )
+
+    return {
+        "pr_number": pr_number,
+        "pr_url": f"https://github.com/{repo}/pull/{pr_number}",
+        "worktree": current_worktree(root),
+        "branch": current_branch(root),
+        "commit_sha": current_commit_sha(root),
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "ci_schema_prefix": ci_prefix,
+        "labels": payload_labels(),
+        "risk": risk,
+        "modified": modified_in_dag,
+        "ci_excluded_modified": ci_excluded_modified,
+        "impact_models": sorted(impact_models),
+        "dag_models": sorted(dag_models),
+        "removed_models": removed,
+        "exposures": exposures,
+        "untested_new_columns": untested_new,
+        "model_edges": model_edges_in_dag(current, dag_models),
+        "models": models_payload,
+        "tests": tests_payload,
+        "row_stats": row_stats,
+        "stats_error": stats_error,
+        "docglow_base_url": base,
+        "ci_page_url": f"{base}/ci/overview?pr={pr_number}",
+        "lineage_subgraph_url": lineage_subgraph_url(cfg, current, dag_models, pr_number),
+        "primary_lineage_url": primary_lineage_url,
+        "pilot_tag": pilot_tag,
+        "pilot_only": pilot_only,
+        "datadiff": datadiff_payload,
+        "incremental_full_refresh_gate": incremental_gate,
+    }

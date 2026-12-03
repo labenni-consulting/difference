@@ -1,0 +1,108 @@
+{
+  "metadata": {
+    "project_name": "vantilburg_dwh"
+  },
+  "nodes": {
+    "model.vantilburg_dwh.dim_fixture": {
+      "name": "dim_fixture",
+      "resource_type": "model",
+      "package_name": "vantilburg_dwh",
+      "tags": [],
+      "columns": {
+        "id": {
+          "name": "id",
+          "data_type": "text"
+        },
+        "label": {
+          "name": "label",
+          "data_type": "character varying"
+        },
+        "label_norm": {
+          "name": "label_norm",
+          "data_type": "character varying"
+        }
+      },
+      "checksum": {
+        "name": "sha256",
+        "checksum": "curr1"
+      },
+      "depends_on": {
+        "nodes": []
+      },
+      "config": {
+        "materialized": "table",
+        "contract": {
+          "enforced": true
+        }
+      },
+      "original_file_path": "models/fixture/dim_fixture.sql"
+    },
+    "model.vantilburg_dwh.mart_fixture": {
+      "name": "mart_fixture",
+      "resource_type": "model",
+      "package_name": "vantilburg_dwh",
+      "tags": [
+        "pr_impact_pilot"
+      ],
+      "columns": {
+        "id": {
+          "name": "id",
+          "data_type": "text"
+        },
+        "total": {
+          "name": "total",
+          "data_type": "bigint"
+        }
+      },
+      "checksum": {
+        "name": "sha256",
+        "checksum": "mart1"
+      },
+      "depends_on": {
+        "nodes": [
+          "model.vantilburg_dwh.dim_fixture"
+        ]
+      },
+      "config": {
+        "materialized": "table",
+        "contract": {
+          "enforced": true
+        }
+      },
+      "original_file_path": "models/fixture/mart_fixture.sql"
+    },
+    "test.vantilburg_dwh.not_null_dim_fixture_id": {
+      "resource_type": "test",
+      "name": "not_null_dim_fixture_id",
+      "package_name": "vantilburg_dwh",
+      "column_name": "id",
+      "depends_on": {
+        "nodes": [
+          "model.vantilburg_dwh.dim_fixture"
+        ]
+      }
+    }
+  },
+  "child_map": {
+    "model.vantilburg_dwh.dim_fixture": [
+      "model.vantilburg_dwh.mart_fixture",
+      "test.vantilburg_dwh.not_null_dim_fixture_id"
+    ],
+    "model.vantilburg_dwh.mart_fixture": [],
+    "test.vantilburg_dwh.not_null_dim_fixture_id": []
+  },
+  "exposures": {
+    "exposure.vantilburg_dwh.pbi_fixture": {
+      "name": "pbi_fixture",
+      "type": "dashboard",
+      "label": "PBI Fixture",
+      "url": "https://example/pbi",
+      "maturity": null,
+      "depends_on": {
+        "nodes": [
+          "model.vantilburg_dwh.dim_fixture"
+        ]
+      }
+    }
+  }
+}

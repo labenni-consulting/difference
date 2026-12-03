@@ -1,0 +1,678 @@
+{
+  "pr_number": "483",
+  "pr_url": "https://github.com/vantilburg/vt-dbt/pull/483",
+  "commit_sha": "2289a759e",
+  "generated_at": "2026-06-14T10:21:58.882649+00:00",
+  "ci_schema_prefix": "dbt_ci_483",
+  "risk": {
+    "level": "high",
+    "reasons": [
+      "Value change on existing column(s): dim_department.department_name",
+      "New column(s) without tests: dim_department.department_name_normalized, mart_pr_impact_pilot__dept_count.department_name_normalized, mart_pr_impact_pilot__dept_count.department_row_count"
+    ]
+  },
+  "modified": [
+    "dim_department",
+    "mart_pr_impact_pilot__dept_count"
+  ],
+  "impact_models": [
+    "mart_pr_impact_pilot__dept_count"
+  ],
+  "dag_models": [
+    "dim_department",
+    "mart_pr_impact_pilot__dept_count"
+  ],
+  "removed_models": [],
+  "exposures": [],
+  "untested_new_columns": [
+    {
+      "model": "dim_department",
+      "columns": [
+        "department_name_normalized"
+      ]
+    },
+    {
+      "model": "mart_pr_impact_pilot__dept_count",
+      "columns": [
+        "department_name_normalized",
+        "department_row_count"
+      ]
+    }
+  ],
+  "model_edges": [
+    {
+      "from": "dim_department",
+      "to": "mart_pr_impact_pilot__dept_count"
+    }
+  ],
+  "models": [
+    {
+      "name": "dim_department",
+      "unique_id": "model.vantilburg_dwh.dim_department",
+      "modified": true,
+      "in_closure": false,
+      "materialized": "table",
+      "tags": [],
+      "parent_models": [],
+      "docglow": {
+        "overview": "https://gray-bush-0b878a603-pr483.westeurope.7.azurestaticapps.net/#/model/model.vantilburg_dwh.dim_department",
+        "lineage": "https://gray-bush-0b878a603-pr483.westeurope.7.azurestaticapps.net/#/model/model.vantilburg_dwh.dim_department/lineage",
+        "sql": "https://gray-bush-0b878a603-pr483.westeurope.7.azurestaticapps.net/#/model/model.vantilburg_dwh.dim_department/sql"
+      },
+      "column_changes": {
+        "added": [
+          "department_name_normalized"
+        ],
+        "removed": [],
+        "new_model": false
+      },
+      "contract_changes": {
+        "enforced": true,
+        "breaking": [],
+        "added": [
+          "department_name_normalized"
+        ]
+      },
+      "build": {
+        "status": "success",
+        "message": null,
+        "execution_time": 0.5
+      },
+      "sql_diff": "diff --git a/models/marts/core/dim_department.sql b/models/marts/core/dim_department.sql\nindex 0d904c907..b25b948b0 100644\n--- a/models/marts/core/dim_department.sql\n+++ b/models/marts/core/dim_department.sql\n@@ -1,9 +1,15 @@\n -- Dimension: dim_department (seed-based)\n {{ config(materialized=\"table\", schema=\"marts\") }}\n \n-select department_code, department_name\n+select\n+    department_code,\n+    department_name || '*' as department_name,\n+    cast(upper(trim(department_name)) as varchar) as department_name_normalized\n from {{ ref(\"seed_dim_department\") }}\n \n union all\n \n-select 'UNKNOWN' as department_code, 'Unknown' as department_name\n+select\n+    'UNKNOWN' as department_code,\n+    'Unknown*' as department_name,\n+    cast('UNKNOWN' as varchar) as department_name_normalized",
+      "column_edges": []
+    },
+    {
+      "name": "mart_pr_impact_pilot__dept_count",
+      "unique_id": "model.vantilburg_dwh.mart_pr_impact_pilot__dept_count",
+      "modified": true,
+      "in_closure": true,
+      "materialized": "table",
+      "tags": [
+        "pr_impact_pilot"
+      ],
+      "parent_models": [
+        "dim_department"
+      ],
+      "docglow": {
+        "overview": "https://gray-bush-0b878a603-pr483.westeurope.7.azurestaticapps.net/#/model/model.vantilburg_dwh.mart_pr_impact_pilot__dept_count",
+        "lineage": "https://gray-bush-0b878a603-pr483.westeurope.7.azurestaticapps.net/#/model/model.vantilburg_dwh.mart_pr_impact_pilot__dept_count/lineage",
+        "sql": "https://gray-bush-0b878a603-pr483.westeurope.7.azurestaticapps.net/#/model/model.vantilburg_dwh.mart_pr_impact_pilot__dept_count/sql"
+      },
+      "column_changes": {
+        "added": [
+          "department_code",
+          "department_name_normalized",
+          "department_row_count"
+        ],
+        "removed": [],
+        "new_model": true
+      },
+      "contract_changes": {
+        "enforced": false,
+        "breaking": [],
+        "added": [
+          "department_code",
+          "department_name_normalized",
+          "department_row_count"
+        ]
+      },
+      "build": {
+        "status": "success",
+        "message": null,
+        "execution_time": 0.5
+      },
+      "sql_diff": "diff --git a/models/pilot/pr_impact/mart_pr_impact_pilot__dept_count.sql b/models/pilot/pr_impact/mart_pr_impact_pilot__dept_count.sql\nnew file mode 100644\nindex 000000000..f4079fbfe\n--- /dev/null\n+++ b/models/pilot/pr_impact/mart_pr_impact_pilot__dept_count.sql\n@@ -0,0 +1,11 @@\n+-- Pilot: PR impact reporter \u2014 single downstream mart over dim_department.\n+-- Rebuilds fast in slim-CI when dim_department changes (one dependency only).\n+{{\n+    config(\n+        materialized=\"table\",\n+        tags=[\"pr_impact_pilot\"],\n+    )\n+}}\n+\n+select department_code, department_name_normalized, 1::integer as department_row_count\n+from {{ ref(\"dim_department\") }}",
+      "column_edges": []
+    }
+  ],
+  "tests": {
+    "total": 4,
+    "have_status": true,
+    "passed": 3,
+    "failed": 0,
+    "tests": [
+      {
+        "name": "not_null_dim_department_department_code",
+        "models": [
+          "dim_department"
+        ],
+        "column": "department_code",
+        "status": "pass",
+        "failures": 0,
+        "message": null
+      },
+      {
+        "name": "relationships_fct_labor_hours_department_code__department_code__ref_dim_department_",
+        "models": [
+          "dim_department"
+        ],
+        "column": "department_code",
+        "status": null,
+        "failures": null,
+        "message": null
+      },
+      {
+        "name": "unique_dim_department_department_code",
+        "models": [
+          "dim_department"
+        ],
+        "column": "department_code",
+        "status": "pass",
+        "failures": 0,
+        "message": null
+      },
+      {
+        "name": "not_null_mart_pr_impact_pilot__dept_count_department_code",
+        "models": [
+          "mart_pr_impact_pilot__dept_count"
+        ],
+        "column": "department_code",
+        "status": "pass",
+        "failures": 0,
+        "message": null
+      }
+    ]
+  },
+  "row_stats": [
+    {
+      "model": "dim_department",
+      "role": "modified",
+      "prod_rows": 16,
+      "ci_rows": 16,
+      "delta": 0,
+      "prod_note": null,
+      "ci_schema": "dbt_ci_483_marts",
+      "prod_schema": "dbt_prod_marts"
+    },
+    {
+      "model": "mart_pr_impact_pilot__dept_count",
+      "role": "modified",
+      "prod_rows": null,
+      "ci_rows": 16,
+      "delta": null,
+      "prod_note": "no prod relation (new model)",
+      "ci_schema": "dbt_ci_483_pilot",
+      "prod_schema": null
+    }
+  ],
+  "stats_error": null,
+  "docglow_base_url": "https://gray-bush-0b878a603-pr483.westeurope.7.azurestaticapps.net",
+  "ci_page_url": "https://gray-bush-0b878a603-pr483.westeurope.7.azurestaticapps.net/ci/overview?pr=483",
+  "lineage_subgraph_url": "https://gray-bush-0b878a603-pr483.westeurope.7.azurestaticapps.net/#/lineage?pins=model.vantilburg_dwh.dim_department,model.vantilburg_dwh.mart_pr_impact_pilot__dept_count&depth=3&dir=both",
+  "primary_lineage_url": "https://gray-bush-0b878a603-pr483.westeurope.7.azurestaticapps.net/#/model/model.vantilburg_dwh.mart_pr_impact_pilot__dept_count/lineage",
+  "pilot_tag": "pr_impact_pilot",
+  "pilot_only": true,
+  "parity": {
+    "enabled": true,
+    "models": [
+      {
+        "model": "dim_department",
+        "primary_key": "department_code",
+        "mode": "compare_summary",
+        "error": null,
+        "column_stats": [
+          {
+            "column_name": "department_name",
+            "data_type": "text",
+            "_field_count": 1,
+            "total_compared": 16,
+            "conflicting_values": 16,
+            "perfect_match_pct": "0.00",
+            "null_in_original": 0,
+            "null_in_original_pct": "0.00",
+            "null_in_new": 0,
+            "null_in_new_pct": "0.00",
+            "pct_null_match": "100.00",
+            "pk_not_in_original": 0,
+            "pk_not_in_new": 0,
+            "pk_coverage_pct": "100.00"
+          }
+        ],
+        "field_samples": [
+          {
+            "pk": "DC",
+            "match_status": "pk_match_field_mismatch",
+            "legacy_val": "Dames Casual",
+            "new_val": "Dames Casual*",
+            "field_name": "department_name"
+          },
+          {
+            "pk": "DS",
+            "match_status": "pk_match_field_mismatch",
+            "legacy_val": "Dames Schoenen",
+            "new_val": "Dames Schoenen*",
+            "field_name": "department_name"
+          },
+          {
+            "pk": "DST",
+            "match_status": "pk_match_field_mismatch",
+            "legacy_val": "Dames Studio",
+            "new_val": "Dames Studio*",
+            "field_name": "department_name"
+          }
+        ],
+        "profile": [
+          {
+            "field_name": "department_code",
+            "total_rows": 16,
+            "distinct_vals": 16,
+            "distinct_pct": "100.00",
+            "null_count": 0,
+            "null_pct": "0.00",
+            "cardinality": "unique \u00b7 key candidate",
+            "min_value": "DC",
+            "max_value": "UNKNOWN",
+            "median_value": null,
+            "top1": "DC (1) [6.25%]",
+            "top2": "DS (1) [6.25%]",
+            "top3": "DST (1) [6.25%]",
+            "top4": "DT1 (1) [6.25%]",
+            "top5": "DT2 (1) [6.25%]",
+            "tail_count": "11"
+          },
+          {
+            "field_name": "department_name",
+            "total_rows": 16,
+            "distinct_vals": 16,
+            "distinct_pct": "100.00",
+            "null_count": 0,
+            "null_pct": "0.00",
+            "cardinality": "unique \u00b7 key candidate",
+            "min_value": "Dames Casual*",
+            "max_value": "Unknown*",
+            "median_value": null,
+            "top1": "Dames Casual* (1) [6.25%]",
+            "top2": "Dames Schoenen* (1) [6.25%]",
+            "top3": "Dames Studio* (1) [6.25%]",
+            "top4": "Dames Trend 1* (1) [6.25%]",
+            "top5": "Dames Trend 2* (1) [6.25%]",
+            "tail_count": "11"
+          },
+          {
+            "field_name": "department_name_normalized",
+            "total_rows": 16,
+            "distinct_vals": 16,
+            "distinct_pct": "100.00",
+            "null_count": 0,
+            "null_pct": "0.00",
+            "cardinality": "unique \u00b7 key candidate",
+            "min_value": "DAMES CASUAL",
+            "max_value": "UNKNOWN",
+            "median_value": null,
+            "top1": "DAMES CASUAL (1) [6.25%]",
+            "top2": "DAMES SCHOENEN (1) [6.25%]",
+            "top3": "DAMES STUDIO (1) [6.25%]",
+            "top4": "DAMES TREND 1 (1) [6.25%]",
+            "top5": "DAMES TREND 2 (1) [6.25%]",
+            "tail_count": "11"
+          }
+        ],
+        "profile_prod": [
+          {
+            "field_name": "department_code",
+            "total_rows": 16,
+            "distinct_vals": 16,
+            "distinct_pct": "100.00",
+            "null_count": 0,
+            "null_pct": "0.00",
+            "cardinality": "unique \u00b7 key candidate",
+            "min_value": "DC",
+            "max_value": "UNKNOWN",
+            "median_value": null,
+            "top1": "DC (1) [6.25%]",
+            "top2": "DS (1) [6.25%]",
+            "top3": "DST (1) [6.25%]",
+            "top4": "DT1 (1) [6.25%]",
+            "top5": "DT2 (1) [6.25%]",
+            "tail_count": "11"
+          },
+          {
+            "field_name": "department_name",
+            "total_rows": 16,
+            "distinct_vals": 16,
+            "distinct_pct": "100.00",
+            "null_count": 0,
+            "null_pct": "0.00",
+            "cardinality": "unique \u00b7 key candidate",
+            "min_value": "Dames Casual",
+            "max_value": "Unknown",
+            "median_value": null,
+            "top1": "Dames Casual (1) [6.25%]",
+            "top2": "Dames Schoenen (1) [6.25%]",
+            "top3": "Dames Studio (1) [6.25%]",
+            "top4": "Dames Trend 1 (1) [6.25%]",
+            "top5": "Dames Trend 2 (1) [6.25%]",
+            "tail_count": "11"
+          }
+        ],
+        "distributions": [
+          {
+            "column_name": "department_name",
+            "value": "Dames Casual",
+            "legacy_count": 1,
+            "new_count": 0,
+            "count_diff": -1,
+            "pct_change": "-100.00"
+          },
+          {
+            "column_name": "department_name",
+            "value": "Sport",
+            "legacy_count": 1,
+            "new_count": 0,
+            "count_diff": -1,
+            "pct_change": "-100.00"
+          },
+          {
+            "column_name": "department_name",
+            "value": "Dames Trend 1",
+            "legacy_count": 1,
+            "new_count": 0,
+            "count_diff": -1,
+            "pct_change": "-100.00"
+          },
+          {
+            "column_name": "department_name",
+            "value": "Kids",
+            "legacy_count": 1,
+            "new_count": 0,
+            "count_diff": -1,
+            "pct_change": "-100.00"
+          },
+          {
+            "column_name": "department_name",
+            "value": "Dames Trend 2",
+            "legacy_count": 1,
+            "new_count": 0,
+            "count_diff": -1,
+            "pct_change": "-100.00"
+          },
+          {
+            "column_name": "department_name",
+            "value": "Heren Casual",
+            "legacy_count": 1,
+            "new_count": 0,
+            "count_diff": -1,
+            "pct_change": "-100.00"
+          },
+          {
+            "column_name": "department_name",
+            "value": "Heren Trend",
+            "legacy_count": 1,
+            "new_count": 0,
+            "count_diff": -1,
+            "pct_change": "-100.00"
+          },
+          {
+            "column_name": "department_name",
+            "value": "Unknown",
+            "legacy_count": 1,
+            "new_count": 0,
+            "count_diff": -1,
+            "pct_change": "-100.00"
+          },
+          {
+            "column_name": "department_name",
+            "value": "Dames Schoenen",
+            "legacy_count": 1,
+            "new_count": 0,
+            "count_diff": -1,
+            "pct_change": "-100.00"
+          },
+          {
+            "column_name": "department_name",
+            "value": "Dames Studio",
+            "legacy_count": 1,
+            "new_count": 0,
+            "count_diff": -1,
+            "pct_change": "-100.00"
+          },
+          {
+            "column_name": "department_name",
+            "value": "Heren Business",
+            "legacy_count": 1,
+            "new_count": 0,
+            "count_diff": -1,
+            "pct_change": "-100.00"
+          },
+          {
+            "column_name": "department_name",
+            "value": "Lifestyle",
+            "legacy_count": 1,
+            "new_count": 0,
+            "count_diff": -1,
+            "pct_change": "-100.00"
+          },
+          {
+            "column_name": "department_name",
+            "value": "Heren Schoenen",
+            "legacy_count": 1,
+            "new_count": 0,
+            "count_diff": -1,
+            "pct_change": "-100.00"
+          },
+          {
+            "column_name": "department_name",
+            "value": "Onbekend",
+            "legacy_count": 1,
+            "new_count": 0,
+            "count_diff": -1,
+            "pct_change": "-100.00"
+          },
+          {
+            "column_name": "department_name",
+            "value": "Lingerie",
+            "legacy_count": 1,
+            "new_count": 0,
+            "count_diff": -1,
+            "pct_change": "-100.00"
+          },
+          {
+            "column_name": "department_name",
+            "value": "Outlet",
+            "legacy_count": 1,
+            "new_count": 0,
+            "count_diff": -1,
+            "pct_change": "-100.00"
+          },
+          {
+            "column_name": "department_name",
+            "value": "Dames Casual*",
+            "legacy_count": 0,
+            "new_count": 1,
+            "count_diff": 1,
+            "pct_change": null
+          },
+          {
+            "column_name": "department_name",
+            "value": "Lingerie*",
+            "legacy_count": 0,
+            "new_count": 1,
+            "count_diff": 1,
+            "pct_change": null
+          },
+          {
+            "column_name": "department_name",
+            "value": "Dames Schoenen*",
+            "legacy_count": 0,
+            "new_count": 1,
+            "count_diff": 1,
+            "pct_change": null
+          },
+          {
+            "column_name": "department_name",
+            "value": "Heren Schoenen*",
+            "legacy_count": 0,
+            "new_count": 1,
+            "count_diff": 1,
+            "pct_change": null
+          },
+          {
+            "column_name": "department_name",
+            "value": "Unknown*",
+            "legacy_count": 0,
+            "new_count": 1,
+            "count_diff": 1,
+            "pct_change": null
+          },
+          {
+            "column_name": "department_name",
+            "value": "Sport*",
+            "legacy_count": 0,
+            "new_count": 1,
+            "count_diff": 1,
+            "pct_change": null
+          },
+          {
+            "column_name": "department_name",
+            "value": "Dames Studio*",
+            "legacy_count": 0,
+            "new_count": 1,
+            "count_diff": 1,
+            "pct_change": null
+          },
+          {
+            "column_name": "department_name",
+            "value": "Heren Casual*",
+            "legacy_count": 0,
+            "new_count": 1,
+            "count_diff": 1,
+            "pct_change": null
+          },
+          {
+            "column_name": "department_name",
+            "value": "Dames Trend 2*",
+            "legacy_count": 0,
+            "new_count": 1,
+            "count_diff": 1,
+            "pct_change": null
+          },
+          {
+            "column_name": "department_name",
+            "value": "Dames Trend 1*",
+            "legacy_count": 0,
+            "new_count": 1,
+            "count_diff": 1,
+            "pct_change": null
+          },
+          {
+            "column_name": "department_name",
+            "value": "Heren Business*",
+            "legacy_count": 0,
+            "new_count": 1,
+            "count_diff": 1,
+            "pct_change": null
+          },
+          {
+            "column_name": "department_name",
+            "value": "Heren Trend*",
+            "legacy_count": 0,
+            "new_count": 1,
+            "count_diff": 1,
+            "pct_change": null
+          },
+          {
+            "column_name": "department_name",
+            "value": "Kids*",
+            "legacy_count": 0,
+            "new_count": 1,
+            "count_diff": 1,
+            "pct_change": null
+          },
+          {
+            "column_name": "department_name",
+            "value": "Lifestyle*",
+            "legacy_count": 0,
+            "new_count": 1,
+            "count_diff": 1,
+            "pct_change": null
+          },
+          {
+            "column_name": "department_name",
+            "value": "Outlet*",
+            "legacy_count": 0,
+            "new_count": 1,
+            "count_diff": 1,
+            "pct_change": null
+          },
+          {
+            "column_name": "department_name",
+            "value": "Onbekend*",
+            "legacy_count": 0,
+            "new_count": 1,
+            "count_diff": 1,
+            "pct_change": null
+          }
+        ],
+        "measure_reconciliation": []
+      },
+      {
+        "model": "mart_pr_impact_pilot__dept_count",
+        "primary_key": "department_code",
+        "mode": "profile_ci_only",
+        "error": null,
+        "column_stats": [],
+        "field_samples": [],
+        "profile": [
+          {
+            "field_name": "department_code",
+            "total_rows": 16,
+            "distinct_vals": 16,
+            "distinct_pct": "100.00",
+            "null_count": 0,
+            "null_pct": "0.00",
+            "cardinality": "unique \u00b7 key candidate",
+            "min_value": "DC",
+            "max_value": "UNKNOWN",
+            "median_value": null,
+            "top1": "DC (1) [6.25%]",
+            "top2": "DS (1) [6.25%]",
+            "top3": "DST (1) [6.25%]",
+            "top4": "DT1 (1) [6.25%]",
+            "top5": "DT2 (1) [6.25%]",
+            "tail_count": "11"
+          },
+          {
+            "field_name": "department_name_normalized",
+            "total_rows": 16,
+            "distinct_vals": 16,
+            "distinct_pct": "100.00",
+            "null_count": 0,
+            "null_pct": "0.00",
+            "cardinality": "unique \u00b7 key candidate",
+            "min_value": "DAMES CASUAL",
+            "max_value": "UNKNOWN",
+            "median_value": null,
+            "top1": "DAMES CASUAL (1) [6.25%]",
+            "top2": "DAMES SCHOENEN (1) [6.25%]",
+            "top3": "DAMES STUDIO (1) [6.25%]",
+            "top4": "DAMES TREND 1 (1) [6.25%]",
+            "top5": "DAMES TREND 2 (1) [6.25%]",
+            "tail_count": "11"
+          },
+          {
+            "field_name": "department_row_count",
+            "total_rows": 16,
+            "distinct_vals": 1,
+            "distinct_pct": "6.25",
+            "null_count": 0,
+            "null_pct": "0.00",
+            "cardinality": "constant",
+            "min_value": "1",
+            "max_value": "1",
+            "median_value": null,
+            "top1": "1 (16) [100.00%]",
+            "top2": null,
+            "top3": null,
+            "top4": null,
+            "top5": null,
+            "tail_count": "0"
+          }
+        ],
+        "profile_prod": [],
+        "distributions": [],
+        "measure_reconciliation": []
+      }
+    ],
+    "errors": []
+  }
+}

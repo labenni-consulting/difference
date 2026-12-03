@@ -1,0 +1,29 @@
+{
+  "routes": [
+    {"route": "/ci/overview", "rewrite": "/ci/index.html", "allowedRoles": ["authenticated"]},
+    {"route": "/ci/diff", "rewrite": "/ci/index.html", "allowedRoles": ["authenticated"]},
+    {"route": "/ci/lineage", "rewrite": "/ci/index.html", "allowedRoles": ["authenticated"]},
+    {"route": "/ci/columns", "rewrite": "/ci/index.html", "allowedRoles": ["authenticated"]},
+    {"route": "/ci/stats", "rewrite": "/ci/index.html", "allowedRoles": ["authenticated"]},
+    {"route": "/ci", "rewrite": "/ci/index.html", "allowedRoles": ["authenticated"]},
+    {"route": "/ci/*", "allowedRoles": ["authenticated"]},
+    {"route": "/*", "allowedRoles": ["authenticated"]}
+  ],
+  "navigationFallback": {
+    "rewrite": "/ci/index.html",
+    "exclude": [
+      "/api/*",
+      "/ci/*",
+      "/*.{css,js,map,json,svg,png,ico,woff,woff2,webp,html}"
+    ]
+  },
+  "responseOverrides": {
+    "401": {
+      "redirect": "/.auth/login/aad",
+      "statusCode": 302
+    }
+  },
+  "globalHeaders": {
+    "X-Content-Type-Options": "nosniff"
+  }
+}

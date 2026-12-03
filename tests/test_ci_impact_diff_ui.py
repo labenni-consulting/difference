@@ -1,0 +1,780 @@
+"""Playwright check of the Data diff tab, driven by the real engine over a DuckDB demo."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+pw = pytest.importorskip("playwright.sync_api")
+
+from ci_impact import demo  # noqa: E402
+from ci_impact.render import render_page  # noqa: E402
+
+SHOTS = Path(os.environ.get("CI_IMPACT_SHOTS", "target/ci-impact-demo"))
+
+
+@pytest.fixture(scope="module")
+def base_url():
+    srv, url = demo.serve(render_page(demo.build_demo_payload()))
+    yield url
+    srv.shutdown()
+
+
+@pytest.fixture()
+def page(base_url):
+    with pw.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except Exception as exc:  # noqa: BLE001
+            pytest.skip(f"no chromium for playwright: {exc}")
+        ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+        pg = ctx.new_page()
+        pg.errors = []
+        pg.on("pageerror", lambda e: pg.errors.append(str(e)))
+        pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())  # mermaid CDN: offline
+        pg.goto(f"{base_url}/ci/diff?pr=demo#dim_item")
+        pg.wait_for_selector("[data-testid=diff-detail]")
+        yield pg
+        browser.close()
+
+
+def shot(page, name):
+    SHOTS.mkdir(parents=True, exist_ok=True)
+    try:
+        page.screenshot(path=str(SHOTS / f"{name}.png"), full_page=True)
+    except pw.Error:
+        page.screenshot(path=str(SHOTS / f"{name}.png"))
+
+
+def test_diff_tab_is_active_and_lists_changed_models_in_walk_order(page):
+    assert page.locator("nav.tabs a[data-tab=diff]").get_attribute("class") == "active"
+    names = page.locator(".sidenode:is(:has(.dot.changed), :has(.dot.new)) code").all_inner_texts()
+    assert names == ["dim_item", "mart_item_outlet", "fct_sales_line", "agg_sales_daily_group"]
+    shot(page, "01-diff-default")
+    assert not page.errors, page.errors
+
+
+def test_one_line_summary_matches_engine_numbers(page):
+    s = demo.build_demo_payload()["datadiff"]["summary"]
+    txt = page.locator("#diff-summary").inner_text().replace(",", "")
+    assert f"{s['rows_changed']} rows changed" in txt and f"+{s['rows_added']}" in txt and f"−{s['rows_removed']}" in txt
+    assert "4 of 8 models changed" in txt
+
+
+def test_edited_model_shows_old_new_cells(page):
+    detail = page.locator("[data-testid=diff-detail]")
+    assert detail.get_attribute("data-model") == "dim_item"
+    assert "Edited in this PR" in detail.inner_text()
+    row = page.locator(".ddrow.changed").first
+    assert "Schoenen" in row.locator(".ddold").first.inner_text()
+    assert "Sneakers" in row.locator(".ddnew").first.inner_text()
+
+
+def test_default_selection_is_the_model_with_most_differing_rows(base_url):
+    with pw.sync_playwright() as p:
+        browser = p.chromium.launch()
+        pg = browser.new_page()
+        pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+        pg.goto(f"{base_url}/ci/diff?pr=demo")
+        pg.wait_for_selector("[data-testid=diff-detail]")
+        assert pg.locator("[data-testid=diff-detail]").get_attribute("data-model") == "fct_sales_line"
+        browser.close()
+
+
+def test_changed_column_shows_value_transitions_with_counts(page):
+    trans = page.locator("[data-testid=diff-transitions]").first.inner_text()
+    assert "Schoenen" in trans and "Sneakers" in trans and "→" in trans
+
+
+def test_overview_names_the_biggest_data_change(base_url):
+    with pw.sync_playwright() as p:
+        browser = p.chromium.launch()
+        pg = browser.new_page()
+        pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+        pg.goto(f"{base_url}/ci/overview?pr=demo")
+        row = pg.locator("[data-testid=overview-results] tr", has_text="fct_sales_line")
+        row.wait_for()
+        assert "555 rows" in row.inner_text()
+        browser.close()
+
+
+def test_sampled_counts_are_scaled_and_marked_as_estimate():
+    payload = demo.build_demo_payload()
+    for m in payload["datadiff"]["models"]:
+        if m["model"] == "dim_item":
+            m["sampled"] = {"keep_one_in": 20}
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            browser = p.chromium.launch()
+            pg = browser.new_page()
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            pg.goto(f"{url}/ci/diff?pr=demo#dim_item")
+            pg.wait_for_selector("[data-testid=diff-detail]")
+            assert "≈2,060 changed" in pg.locator("[data-testid=diff-detail]").inner_text()  # 103 x 20
+            assert "key sample" in pg.locator("[data-testid=diff-sampled]").inner_text()
+            assert "estimate" in pg.locator("[data-testid=diff-sample-note]").inner_text()
+            browser.close()
+    finally:
+        srv.shutdown()
+
+
+def test_summary_includes_row_stats_metadata_and_new_model_kpis(page):
+    page.click(".sidenode[data-open=dim_item]")
+    meta = page.locator("[data-testid=diff-meta]").inner_text()
+    assert "table" in meta and "schema" in meta
+    page.click(".sidenode[data-open=mart_item_outlet]")
+    assert "ci rows" in page.locator("#sec-summary").inner_text().lower()
+
+
+def test_values_that_became_empty_are_called_out(page):
+    cols = page.locator("[data-testid=diff-columns]").inner_text()
+    assert "6 became empty" in cols  # items 200,400,…,1200 lose their price
+
+
+def test_changed_column_names_the_parent_column_that_caused_it(page):
+    page.click(".sidenode[data-open=fct_sales_line]")
+    assert "← dim_item.artikelgroep_name" in page.locator("[data-testid=diff-columns]").inner_text()
+    page.click(".sidenode[data-open=agg_sales_daily_group]")
+    t = page.locator("[data-testid=diff-columns]").inner_text()
+    assert "← fct_sales_line.amt_net" in t
+    # artikelgroep_name is this model's key, and cnt_lines has no changed source column
+    assert "dim_item" not in t
+    shot(page, "06-why")
+
+
+def test_key_and_its_source_are_shown(page):
+    meta = page.locator("[data-testid=diff-meta]")
+    assert "matched on item_no (primary key constraint)" in meta.inner_text()
+    assert "rounded to 4 decimals" in meta.inner_text()
+    page.click(".sidenode[data-open=agg_sales_daily_group]")
+    assert "sale_date, artikelgroep_name (unique combination test)" in page.locator("[data-testid=diff-meta]").inner_text()
+
+
+def test_identical_model_was_settled_by_the_hash_not_a_join():
+    dd = demo.build_demo_payload()["datadiff"]
+    feed = [m for m in dd["models"] if m["model"] == "exp_sales_feed"][0]
+    assert feed["identical_by_hash"] is True and feed["status"] == "identical"
+
+
+def test_build_time_columns_are_ignored_and_say_why(page):
+    ign = page.locator("[data-testid=diff-ignored]").inner_text()
+    assert "1 ignored: loaded_at" in ign and "build time" in ign
+    assert "loaded_at" not in page.locator("[data-testid=diff-columns]").inner_text()
+    heads = page.locator("[data-testid=diff-rows] thead th").all_inner_texts()
+    assert "loaded_at" not in heads
+    # the column differs on every row — ignoring it is what keeps 1,085 rows "same"
+    assert "1,085 same" in page.locator("[data-testid=diff-detail]").inner_text()
+
+
+def test_unchanged_columns_are_collapsed_to_one_line(page):
+    cols = page.locator("[data-testid=diff-columns]").inner_text()
+    assert "artikelgroep_name" in cols and "is_outlet" in cols and "new column" in cols
+    assert "sku" not in cols
+    unchanged = page.locator("[data-testid=diff-unchanged]")
+    assert unchanged.locator("summary").inner_text() == "1 unchanged columns"
+    assert not unchanged.evaluate("e => e.open") and "sku" in unchanged.text_content()
+
+
+def test_inherited_model_explains_its_cause_and_jump_works(page):
+    page.click(".sidenode[data-open=fct_sales_line]")
+    detail = page.locator("[data-testid=diff-detail]")
+    assert detail.get_attribute("data-model") == "fct_sales_line"
+    assert "changed because of" in detail.inner_text()
+    page.click(".ddjump[data-model=dim_item]")
+    assert page.locator("[data-testid=diff-detail]").get_attribute("data-model") == "dim_item"
+    assert page.url.endswith("#dim_item")
+
+
+def test_rows_use_one_column_per_changed_field(page):
+    page.click(".sidenode[data-open=fct_sales_line]")
+    page.uncheck("#dd-all")
+    heads = page.locator("[data-testid=diff-rows] thead th").all_inner_texts()
+    assert heads[:2] == ["line_id", "amt_net"] and "location_code" not in heads
+    page.click(".sidenode[data-open=dim_item]")
+    heads = page.locator("[data-testid=diff-rows] thead th").all_inner_texts()
+    assert heads == ["item_no", "artikelgroep_name", "unit_price", "other columns"]  # new column has no old value to diff
+    shot(page, "02-inherited")
+
+
+def test_column_click_filters_rows(page):
+    page.click(".sidenode[data-open=dim_item]")
+    page.click(".ddcolrow[data-col=artikelgroep_name]")
+    assert page.locator(".ddcolrow.sel").count() == 1
+    kinds = set(page.locator("[data-testid=diff-rows] tbody tr").evaluate_all("r => r.map(x => x.dataset.kind)"))
+    assert kinds == {"changed"}
+    shot(page, "03-column-filter")
+    page.click("#dd-clear-col")
+    assert page.locator(".ddrow.added").count() > 0
+
+
+def test_kind_filter_and_key_search(page):
+    page.click(".sidenode[data-open=dim_item]")
+    page.uncheck("input[data-kind=changed]")
+    kinds = set(page.locator("[data-testid=diff-rows] tbody tr").evaluate_all("r => r.map(x => x.dataset.kind)"))
+    assert kinds == {"added", "removed"}
+    page.check("input[data-kind=changed]")
+    page.fill("#dd-search", "108")  # every 3rd shoe is renamed; item 108 is one
+    keys = page.locator("[data-testid=diff-rows] tbody tr td:first-child").all_inner_texts()
+    assert keys == ["108"]
+    assert "Sneakers" in page.locator("[data-testid=diff-rows] tbody").inner_text()
+
+
+def test_composite_key_new_model_and_quiet_group(page):
+    page.click(".sidenode[data-open=agg_sales_daily_group]")
+    assert "sale_date, artikelgroep_name" in page.locator("[data-testid=diff-rows] thead").inner_text()
+    page.click(".sidenode[data-open=mart_item_outlet]")
+    assert "New model" in page.locator("[data-testid=diff-detail]").inner_text()
+    shot(page, "04-new-model")
+
+
+def test_unchanged_models_are_listed_in_the_sidebar_with_their_reason(page):
+    side = lambda m: page.locator(f".sidenode[data-open={m}]").inner_text()
+    assert "identical" in side("exp_sales_feed")
+    assert "not edited" in side("dim_location")
+    assert all("parents identical" in side(m) for m in ("agg_stock_snapshot", "exp_feed_summary"))
+    shot(page, "05-quiet-group")
+
+
+def test_nav_has_three_tabs_and_columns_is_inside_data_diff(page):
+    tabs = page.locator("nav.tabs a").evaluate_all("a => a.map(x => x.dataset.tab)")
+    assert tabs == ["overview", "diff", "lineage"]
+    assert page.locator("section#diff details#columns").count() == 1
+    assert page.locator("details#stats").count() == 0
+    assert page.locator("details#parity").count() == 0
+    page.click("nav.tabs a[data-tab=lineage]")
+    assert page.locator("section#lineage.active").count() == 1
+    assert not page.errors, page.errors
+
+
+def test_old_columns_url_opens_data_diff_for_model_with_field_changes(base_url):
+    with pw.sync_playwright() as p:
+        b = p.chromium.launch()
+        pg = b.new_page()
+        pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+        pg.goto(f"{base_url}/ci/columns?pr=demo#dim_item")
+        assert pg.locator("nav.tabs a[data-tab=diff]").get_attribute("class") == "active"
+        assert pg.locator("details#columns").get_attribute("open") is not None
+        assert "Column lineage" in pg.locator("details#columns > summary").inner_text()
+        assert pg.locator("details#columns").is_visible()
+        b.close()
+
+
+def test_column_lineage_only_shown_when_fields_changed(page):
+    page.click(".sidenode[data-open=fct_sales_line]")
+    assert page.locator("details#columns").is_hidden()
+    assert page.locator('#secbar a[href="#columns"]').is_hidden()
+    page.click(".sidenode[data-open=dim_item]")
+    assert page.locator("details#columns").is_visible()
+    txt = page.locator("#columns-root [data-model=dim_item]").inner_text()
+    assert "added" in txt and "is_outlet" in txt
+
+
+def test_disabled_block_shows_reason(base_url):
+    payload = demo.build_demo_payload()
+    payload["datadiff"] = {"enabled": False, "reason": "no pg dsn", "models": [], "skipped": []}
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page()
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            pg.goto(f"{url}/ci/diff?pr=demo")
+            assert "no pg dsn" in pg.locator("[data-testid=diff-disabled]").inner_text()
+            b.close()
+    finally:
+        srv.shutdown()
+
+
+def test_duplicate_key_warning_is_shown_and_model_stays_listed(base_url):
+    payload = demo.build_demo_payload()
+    m = [x for x in payload["datadiff"]["models"] if x["model"] == "exp_sales_feed"][0]
+    m["dup_keys"] = {"prod": 3, "ci": 0}  # identical diff, but not trustworthy
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page(viewport={"width": 1280, "height": 900})
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            pg.goto(f"{url}/ci/diff?pr=demo#exp_sales_feed")
+            pg.wait_for_selector("[data-testid=diff-detail]")
+            assert "not unique" in pg.locator("[data-testid=diff-dup]").inner_text()
+            assert "did not" in pg.locator("[data-testid=diff-detail]").inner_text()
+            assert "4 of 8 models changed" in pg.locator("#diff-summary").inner_text()
+            assert "⚠" in pg.locator(".sidenode[data-open=exp_sales_feed]").inner_text()
+            assert "not edited" in pg.locator(".sidenode[data-open=dim_location]").inner_text()
+            pg.screenshot(path=str(SHOTS / "07-duplicate-key.png"), full_page=True)
+            b.close()
+    finally:
+        srv.shutdown()
+
+
+def test_model_without_a_key_explains_how_to_get_one(base_url):
+    payload = demo.build_demo_payload()
+    m = [x for x in payload["datadiff"]["models"] if x["model"] == "fct_sales_line"][0]
+    m.update({"status": "no_key", "key": None, "key_source": None, "columns": [], "rows": [],
+              "error": "No usable primary key"})
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page(viewport={"width": 1280, "height": 900})
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            pg.goto(f"{url}/ci/diff?pr=demo#fct_sales_line")
+            pg.wait_for_selector("[data-testid=diff-detail]")
+            t = pg.locator("[data-testid=diff-nokey]").inner_text()
+            assert "unique" in t and "pr_impact_pk" in t
+            assert "6,000 → 5,940 rows" in pg.locator("[data-testid=diff-detail]").inner_text()
+            assert "matched on" not in pg.locator("[data-testid=diff-meta]").inner_text()
+            pg.screenshot(path=str(SHOTS / "08-no-key.png"), full_page=True)
+            b.close()
+    finally:
+        srv.shutdown()
+
+
+def test_code_behind_the_diff_for_an_edited_model(page):
+    code = page.locator("[data-testid=diff-code]")
+    assert "models/marts/core/dim_item.sql" in code.inner_text()
+    sql = page.locator("[data-testid=diff-code-sql]")
+    assert sql.locator(".l-add").count() >= 5 and sql.locator(".l-del").count() >= 2
+    assert sql.locator(".l-hunk").count() == 1
+    t = sql.inner_text()
+    assert "diff --git" not in t and "index 3f2a1b0" not in t and "+++ b/" not in t
+    assert "when group_name = 'Schoenen' and item_no % 3 = 0 then 'Sneakers'" in t
+    # the per-column view stays one click away when the diff already shows the code
+    cols = page.locator("[data-testid=diff-code-cols]")
+    assert not page.locator(".ddcol-code[data-col=unit_price]").is_visible()
+    cols.locator("summary").click()
+    assert "CASE WHEN item_no % 200 = 0 THEN NULL" in page.locator(".ddcol-code[data-col=unit_price]").inner_text()
+    shot(page, "09-code-edited")
+
+
+def test_code_behind_the_diff_for_an_inherited_model(page):
+    page.click(".sidenode[data-open=fct_sales_line]")
+    code = page.locator("[data-testid=diff-code]")
+    assert "SQL did not change" in page.locator("[data-testid=diff-code-none]").inner_text()
+    assert page.locator("[data-testid=diff-code-sql]").count() == 0
+    t = code.locator(".ddcol-code[data-col=amt_net]").inner_text()
+    assert "ROUND(p.amt_net * 1.05, 2)" in t and "dim_item.artikelgroep_name" in t
+    page.click(".sidenode[data-open=agg_sales_daily_group]")
+    t = page.locator("[data-testid=diff-code]").inner_text()
+    assert "SUM(f.amt_net)" in t and "COUNT(*)" in t
+    shot(page, "10-code-inherited")
+
+
+def test_code_section_is_absent_when_nothing_is_known(base_url):
+    payload = demo.build_demo_payload()
+    for m in payload["datadiff"]["models"]:
+        if m["model"] == "mart_item_outlet":
+            m["code"] = {"path": None, "sql_diff": None, "sql_diff_truncated": False, "sql": None}
+            for c in m["columns"]:
+                c.pop("code", None)
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page()
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            pg.goto(f"{url}/ci/diff?pr=demo#mart_item_outlet")
+            pg.wait_for_selector("[data-testid=diff-detail]")
+            assert pg.locator("[data-testid=diff-code]").count() == 0
+            b.close()
+    finally:
+        srv.shutdown()
+
+
+def test_every_affected_model_shows_code(page):
+    """The reviewer's question: no model that appears in the diff may come without its code."""
+    names = page.locator(".sidenode:is(:has(.dot.changed), :has(.dot.new)) code").all_inner_texts()
+    assert len(names) == 4
+    for name in names:
+        page.click(f".sidenode[data-open={name}]")
+        code = page.locator("[data-testid=diff-code]")
+        assert code.count() == 1, f"{name} has no code section"
+        assert len(code.inner_text().strip()) > 40, name
+
+
+def test_new_model_shows_its_file_and_no_comparison_line(page):
+    page.click(".sidenode[data-open=mart_item_outlet]")
+    d = page.locator("[data-testid=diff-detail]").inner_text()
+    assert "matched on" not in d and "rounded" not in d  # nothing was compared
+    sql = page.locator("[data-testid=diff-code-sql]")
+    assert sql.locator(".l-add").count() == 6 and sql.locator(".l-del").count() == 0
+    assert "models/marts/core/mart_item_outlet.sql" in page.locator("[data-testid=diff-code]").inner_text()
+    assert "new file mode" not in sql.inner_text()
+    shot(page, "11-new-model-code")
+
+
+def test_model_without_column_code_falls_back_to_its_sql(base_url):
+    payload = demo.build_demo_payload()
+    m = [x for x in payload["datadiff"]["models"] if x["model"] == "fct_sales_line"][0]
+    for c in m["columns"]:
+        c.pop("code", None)  # e.g. SELECT * — lineage could not name the column
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page(viewport={"width": 1280, "height": 900})
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            pg.goto(f"{url}/ci/diff?pr=demo#fct_sales_line")
+            pg.wait_for_selector("[data-testid=diff-detail]")
+            sql = pg.locator("[data-testid=diff-code-model]")
+            assert sql.get_attribute("open") is not None  # nothing else to show → open
+            assert "join {{ ref('dim_item') }} i using (item_no)" in sql.inner_text()
+            pg.screenshot(path=str(SHOTS / "12-sql-fallback.png"), full_page=True)
+            b.close()
+    finally:
+        srv.shutdown()
+
+
+def test_column_profile_shows_net_effect_of_the_change(page):
+    prof = page.locator("[data-testid=diff-profile]").all_inner_texts()
+    assert any("sum 47,340" in t and "47,802" in t for t in prof)  # unit_price prod → yours
+    assert any("NULL 0" in t and "6" in t for t in prof)
+
+
+def test_build_times_and_drift_warning_are_visible(page):
+    assert "prod built 2026-10-01 00:00" in page.locator("[data-testid=diff-built]").inner_text()
+    assert "newer source data" in page.locator("[data-testid=diff-drift]").inner_text()
+    page.click(".sidenode[data-open=fct_sales_line]")
+    assert "build time unknown" in page.locator("[data-testid=diff-built]").inner_text()
+    assert page.locator("[data-testid=diff-drift]").count() == 0
+
+
+def test_evidence_comes_before_code(page):
+    order = page.evaluate("""() => ['diff-columns', 'diff-rows', 'diff-code'].map(
+        t => document.querySelector('[data-testid=' + t + ']').getBoundingClientRect().top)""")
+    assert order == sorted(order)
+
+
+def test_clicking_a_transition_filters_the_rows(page):
+    btn = page.locator(".ddtr").first
+    before = page.locator("[data-testid=diff-rows] tbody tr").count()
+    btn.click()
+    assert page.locator("#dd-clear-col").inner_text().endswith("✕")
+    rows = page.locator("[data-testid=diff-rows] tbody tr")
+    assert 0 < rows.count() <= before
+    page.click("#dd-clear-col")
+    assert page.locator("[data-testid=diff-rows] tbody tr").count() == before
+
+
+def test_overview_link_opens_the_diff_tab(base_url):
+    with pw.sync_playwright() as p:
+        browser = p.chromium.launch()
+        pg = browser.new_page()
+        pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+        pg.goto(f"{base_url}/ci/overview?pr=demo")
+        pg.locator("[data-testid=overview-results] a[data-open=fct_sales_line]").click()
+        pg.wait_for_selector("[data-testid=diff-detail]")
+        assert pg.locator("nav.tabs a[data-tab=diff]").get_attribute("class") == "active"
+        assert pg.locator("[data-testid=diff-detail]").get_attribute("data-model") == "fct_sales_line"
+        browser.close()
+
+
+def test_header_names_the_schemas_the_tables_were_found_in():
+    payload = demo.build_demo_payload()
+    payload["row_stats"] = [{"model": "a", "ci_schema": "dev_exports"}, {"model": "b", "ci_schema": "dev_intermediate"}]
+    html = render_page(payload)
+    assert "<code>dev_exports</code>, <code>dev_intermediate</code>" in html
+
+
+def test_show_all_columns_adds_the_unchanged_values(page):
+    page.click(".sidenode[data-open=dim_item]")
+    assert page.locator("#dd-all").is_checked()
+    heads = page.locator("[data-testid=diff-rows] thead th").all_inner_texts()
+    assert "sku" in heads and "other columns" not in heads  # unchanged column shown by default
+    assert page.locator("th.ddsamecol").count() > 0
+    n_all = len(heads)
+    page.uncheck("#dd-all")
+    heads_compact = page.locator("[data-testid=diff-rows] thead th").all_inner_texts()
+    assert "other columns" in heads_compact and "sku" not in heads_compact
+    page.check("#dd-all")
+    heads_restored = page.locator("[data-testid=diff-rows] thead th").all_inner_texts()
+    assert "sku" in heads_restored and "other columns" not in heads_restored
+    assert len(heads_restored) == n_all
+
+
+def test_show_all_columns_works_for_added_only_rows():
+    payload = demo.build_demo_payload()
+    m = [x for x in payload["datadiff"]["models"] if x["model"] == "dim_item"][0]
+    m["rows_changed"] = 0
+    m["rows_removed"] = 0
+    m["rows_added"] = 1
+    m["columns"] = [
+        {"name": "item_no", "status": "key", "changed_rows": 0, "pct_same": 100.0},
+        {"name": "target_area_code", "status": "same", "changed_rows": 0, "pct_same": 100.0},
+        {"name": "buyer_group", "status": "same", "changed_rows": 0, "pct_same": 100.0},
+    ]
+    m["rows"] = [{
+        "key": "ACST · None",
+        "kind": "added",
+        "cells": {
+            "target_area_code": {"old": None, "new": "CC-GAL"},
+            "buyer_group": {"old": None, "new": "BUYER"},
+        },
+    }]
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page()
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            pg.goto(f"{url}/ci/diff?pr=demo#dim_item")
+            heads_default = pg.locator("[data-testid=diff-rows] thead th").all_inner_texts()
+            assert heads_default == ["item_no", "target_area_code", "buyer_group"]
+            row_cells = pg.locator("[data-testid=diff-rows] tbody tr.ddrow td").all_inner_texts()
+            assert row_cells == ["ACST · None", "CC-GAL", "BUYER"]
+            assert pg.locator("[data-testid=diff-rows] tbody tr.ddrow.added td").first.locator(".ddnew").count() == 1
+            pg.uncheck("#dd-all")
+            assert pg.locator("[data-testid=diff-rows] thead th").all_inner_texts() == ["item_no", "other columns"]
+            b.close()
+    finally:
+        srv.shutdown()
+
+
+def test_middle_mouse_hold_scrolls_rows_table(page):
+    page.set_viewport_size({"width": 450, "height": 700})
+    page.click(".sidenode[data-open=fct_sales_line]")
+    box_loc = page.locator(".dd-scroll.rows")
+    box_loc.scroll_into_view_if_needed()
+    assert box_loc.evaluate("el => el.scrollWidth > el.clientWidth")
+    box = box_loc.bounding_box()
+    assert box is not None
+    page.mouse.move(box["x"] + 200, box["y"] + 80)
+    page.mouse.down(button="middle")
+    page.mouse.move(box["x"] + 80, box["y"] + 80)
+    page.mouse.up(button="middle")
+    assert box_loc.evaluate("el => el.scrollLeft") > 0
+
+
+def test_columns_section_shows_single_and_composite_primary_key(page):
+    page.click(".sidenode[data-open=dim_item]")
+    txt = page.locator("[data-testid=diff-keys]").inner_text()
+    assert "primary key:" in txt and "item_no" in txt
+    assert "composite" not in txt
+
+    payload = demo.build_demo_payload()
+    m = [x for x in payload["datadiff"]["models"] if x["model"] == "dim_item"][0]
+    m["key"] = "brand_code, merchandise_structure_code"
+    m["key_source"] = "unique combination test"
+    m["columns"] = [
+        {"name": "brand_code", "status": "key", "changed_rows": 0, "pct_same": 100.0},
+        {"name": "merchandise_structure_code", "status": "key", "changed_rows": 0, "pct_same": 100.0},
+    ] + [c for c in m["columns"] if c["status"] != "key"]
+    srv, url = demo.serve(render_page(payload))
+    try:
+        page.goto(f"{url}/ci/diff?pr=demo#dim_item")
+        comp_txt = page.locator("[data-testid=diff-keys]").inner_text()
+        assert "composite primary key:" in comp_txt
+        assert "brand_code, merchandise_structure_code" in comp_txt
+        assert "unique combination test" in comp_txt
+    finally:
+        srv.shutdown()
+
+
+def test_search_finds_values_in_unchanged_columns_and_column_value_syntax(page):
+    page.click(".sidenode[data-open=dim_item]")
+    page.check("#dd-all")
+    same = page.locator("td.ddsamecol:not(.ddmute)").first.inner_text().strip()
+    page.fill("#dd-search", same)
+    assert page.locator("[data-testid=diff-rows] tbody tr.ddrow").count() >= 1
+    col = page.locator("th.ddsamecol").first.inner_text().strip()
+    page.fill("#dd-search", col + ":" + same)
+    assert page.locator("[data-testid=diff-rows] tbody tr.ddrow").count() >= 1
+    page.fill("#dd-search", col + ":zzz-no-such-value")
+    assert page.locator("[data-testid=diff-rows] tbody tr.ddrow").count() == 0
+
+
+def _lineage(page, base_url):
+    page.goto(f"{base_url}/ci/lineage?pr=demo")
+    page.wait_for_selector("[data-testid=lineage-graph] svg")
+
+
+def test_lineage_colours_each_model_by_what_the_data_diff_found(page, base_url):
+    _lineage(page, base_url)
+    st = lambda m: page.locator(f".lin-node[data-model={m}]").get_attribute("data-status")
+    assert st("dim_item") == "changed"
+    assert st("mart_item_outlet") == "new"
+    assert st("exp_sales_feed") == "identical"
+    assert st("agg_stock_snapshot") == "skipped"  # parents identical: never compared
+    assert "rows" in page.locator(".lin-node[data-model=dim_item] .lin-sub").text_content()
+    assert not page.errors, page.errors
+
+
+def test_lineage_has_no_docglow_embed(page, base_url):
+    _lineage(page, base_url)
+    assert page.locator("#lineage-docglow").count() == 0
+    assert page.locator("#lineage-iframe").count() == 0
+
+
+def test_clicking_a_lineage_node_opens_that_models_diff(page, base_url):
+    _lineage(page, base_url)
+    page.click(".lin-node[data-model=fct_sales_line]")
+    page.wait_for_selector("nav.tabs a[data-tab=diff].active")
+    assert "fct_sales_line" in page.locator(".sidenode.sel").inner_text()
+
+
+def test_following_a_changed_column_highlights_the_models_that_read_it(page, base_url):
+    _lineage(page, base_url)
+    assert page.locator(".lin-node.hit").count() == 0
+    group = page.locator("details.lin-group", has_text="dim_item")
+    if group.count() and group.get_attribute("open") is None:
+        group.locator("summary").click()
+    page.click(".lin-pick[data-model=dim_item][data-col=artikelgroep_name]")
+    hit = set(page.locator(".lin-node.hit").evaluate_all("n => n.map(x => x.dataset.model)"))
+    assert {"fct_sales_line", "agg_sales_daily_group"} <= hit and "dim_location" not in hit
+    assert "fct_sales_line.amt_net" in page.locator("[data-testid=lineage-reach]").inner_text()
+    page.click(".lin-pick.on")
+    assert page.locator(".lin-node.hit").count() == 0
+
+
+TWO_HUNKS = "\n".join([
+    "@@ -1,3 +1,3 @@",
+    " select",
+    "-    group_name as artikelgroep_name,",
+    "+    upper(group_name) as artikelgroep_name,",
+    " from stg",
+    "@@ -40,3 +40,3 @@",
+    " -- unrelated",
+    "-    created_at as sort_stamp,",
+    "+    updated_at as sort_stamp,",
+    " from other",
+])
+
+
+def test_code_diff_shows_only_the_blocks_behind_changed_columns():
+    payload = demo.build_demo_payload()
+    for m in payload["datadiff"]["models"]:
+        if m["model"] == "dim_item":
+            m["code"]["sql_diff"] = TWO_HUNKS
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page()
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            pg.goto(f"{url}/ci/diff?pr=demo#dim_item")
+            code = pg.locator("[data-testid=diff-code-sql]")
+            assert "artikelgroep_name" in code.inner_text() and "sort_stamp" not in code.inner_text()
+            assert "1 of 2 changed blocks" in pg.locator("[data-testid=diff-code-narrow]").inner_text()
+            pg.check("#dd-fullcode")
+            assert "sort_stamp" in pg.locator("[data-testid=diff-code-sql]").inner_text()
+            b.close()
+    finally:
+        srv.shutdown()
+
+
+def test_page_works_when_served_from_another_path():
+    """The 8760 index serves the page as one file under /p/...: tabs and models must stay on that path."""
+    srv, url = demo.serve(render_page(demo.build_demo_payload()))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page(viewport={"width": 1280, "height": 900})
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            pg.goto(f"{url}/p/vt-dbt/impact-demo.html?pr=demo")
+            pg.wait_for_selector("#overview-results table")
+            pg.click(".sidenode[data-open=dim_item]")
+            pg.wait_for_selector("[data-testid=diff-detail]")
+            assert pg.url.split("?")[0].endswith("/p/vt-dbt/impact-demo.html"), pg.url
+            assert pg.locator("section#diff.active").count() == 1
+            pg.click("nav.tabs a[data-tab=lineage]")
+            pg.wait_for_selector("[data-testid=lineage-graph] svg")
+            assert "/p/vt-dbt/impact-demo.html" in pg.url and "tab=lineage" in pg.url, pg.url
+            pg.goto(f"{url}/p/vt-dbt/impact-demo.html?pr=demo&tab=diff#fct_sales_line")
+            pg.wait_for_selector("[data-testid=diff-detail]")
+            assert pg.locator("[data-testid=diff-detail]").get_attribute("data-model") == "fct_sales_line"
+            b.close()
+    finally:
+        srv.shutdown()
+
+
+def test_ai_summary_and_column_explanations_render_and_escape_html(page):
+    ai_box = page.locator("[data-testid=diff-ai-summary]")
+    assert ai_box.count() == 1
+    assert "ai-samenvatting" in ai_box.inner_text().lower()
+    assert "Sneakers" in ai_box.locator("code").all_inner_texts()
+    assert "`" not in ai_box.inner_text()
+
+    col_ai = page.locator("[data-testid=diff-col-ai]")
+    assert col_ai.count() == 3  # artikelgroep_name, unit_price, is_outlet
+    assert any("CASE-expressie" in t for t in col_ai.all_inner_texts())
+    assert "Sneakers" in col_ai.first.locator("code").all_inner_texts()
+
+
+def test_ai_summary_escapes_untrusted_html_and_hides_when_absent():
+    payload = demo.build_demo_payload()
+    for m in payload["datadiff"]["models"]:
+        if m["model"] == "dim_item":
+            m["ai_summary"] = "Let op <img src=x onerror=alert(1)> in `customer_no`."
+            m["ai_columns_summary"] = "Kolomoverzicht voor `dim_item`."
+            m["ai_rows_summary"] = "Rijoverzicht voor `dim_item`."
+            m["ai_code_summary"] = "Codeoverzicht voor `dim_item`."
+            m["ai_lineage_summary"] = "Lineageoverzicht voor `dim_item`."
+            m["columns"][1]["ai_explanation"] = "Veld <script>window.__xss=1</script> gewijzigd."
+        elif m["model"] == "fct_sales_line":
+            m.pop("ai_summary", None)
+            for c in m["columns"]:
+                c.pop("ai_explanation", None)
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page()
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            pg.goto(f"{url}/ci/diff?pr=demo#dim_item")
+            pg.wait_for_selector("[data-testid=diff-ai-summary]")
+            assert pg.locator("[data-testid=diff-ai-summary] img").count() == 0
+            assert "<img" in pg.locator("[data-testid=diff-ai-summary]").inner_text()
+            assert "Kolomoverzicht" in pg.locator("[data-testid=diff-columns-ai]").inner_text()
+            assert "Rijoverzicht" in pg.locator("[data-testid=diff-rows-ai]").inner_text()
+            assert "Codeoverzicht" in pg.locator("[data-testid=diff-code-ai]").inner_text()
+            assert "Lineageoverzicht" in pg.locator("[data-testid=diff-lineage-ai]").inner_text()
+            assert pg.evaluate("() => window.__xss || 0") == 0
+
+            pg.click(".sidenode[data-open=fct_sales_line]")
+            assert pg.locator("[data-testid=diff-ai-summary]").count() == 0
+            assert pg.locator("[data-testid=diff-col-ai]").count() == 0
+            b.close()
+    finally:
+        srv.shutdown()
+
+
+def test_top_left_header_always_states_worktree_branch_and_commit(page):
+    gs = page.locator("aside.side header [data-testid=git-state]")
+    assert gs.is_visible()
+    box = gs.bounding_box()
+    assert box is not None and box["x"] < 290 and box["y"] < 220
+    txt = gs.inner_text().lower()
+    assert "worktree" in txt and "vt-dbt-worktrees/feat-sneakers-split" in txt
+    assert "branch" in txt and "feat/sneakers-split" in txt
+    assert "commit" in txt and "8c9d4e1" in txt
+
+
+def test_transition_quotes_do_not_break_out_of_data_attributes():
+    payload = demo.build_demo_payload()
+    for m in payload["datadiff"]["models"]:
+        if m["model"] == "dim_item":
+            for c in m["columns"]:
+                if c.get("transitions"):
+                    c["transitions"][0]["old"] = 'a" onclick="window.__xss=1'
+                    c["transitions"][0]["new"] = "b' onfocus='window.__xss=2"
+                    break
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page()
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            pg.goto(f"{url}/ci/diff?pr=demo#dim_item")
+            tr = pg.locator('button[data-old*="onclick"]').first
+            tr.wait_for()
+            assert tr.get_attribute("onclick") is None
+            assert tr.get_attribute("data-old") == 'a" onclick="window.__xss=1'
+            assert tr.get_attribute("data-new") == "b' onfocus='window.__xss=2"
+            tr.click()
+            assert pg.evaluate("() => window.__xss || 0") == 0
+            b.close()
+    finally:
+        srv.shutdown()
