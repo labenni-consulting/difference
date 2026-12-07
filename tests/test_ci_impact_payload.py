@@ -405,3 +405,155 @@ def test_test_only_markdown_has_no_directly_modified_heading(tmp_path):
     )
     assert result is not None
     assert "Directly modified" not in result[0]
+
+
+GENERIC_UID = "test.vantilburg_dwh.unique_dim_fixture_id.abc123"
+UNIT_UID = "unit_test.vantilburg_dwh.dim_fixture.test_fixture_rule"
+
+
+def _generic_test(**over) -> dict:
+    node = {
+        "name": "unique_dim_fixture_id",
+        "resource_type": "test",
+        "package_name": "vantilburg_dwh",
+        "checksum": {"name": "none", "checksum": ""},
+        "config": {"severity": "error"},
+        "test_metadata": {"name": "unique", "kwargs": {"column_name": "id"}},
+        "depends_on": {"nodes": [DIM_UID]},
+    }
+    node.update(over)
+    return node
+
+
+def _unit_test(**over) -> dict:
+    node = {
+        "name": "test_fixture_rule",
+        "package_name": "vantilburg_dwh",
+        "model": "dim_fixture",
+        "given": [{"input": "ref('x')", "rows": [{"a": 1}]}],
+        "expect": {"rows": [{"a": 1}]},
+        "depends_on": {"nodes": [DIM_UID]},
+    }
+    node.update(over)
+    return node
+
+
+def test_deleted_test_gets_payload_and_markdown(tmp_path):
+    from ci_impact.report import build_report
+
+    base, cur = _test_only_manifests(tmp_path, add_test=True)
+    _edit_both(
+        base, cur, lambda b, c: (
+            b["nodes"].__setitem__(TEST_UID, c["nodes"].pop(TEST_UID)),
+        )
+    )
+    p = _build_paths(base, cur)
+    assert p is not None
+    assert p["removed_tests"] == ["assert_dim_fixture_reconciles"]
+    assert p["modified_tests"] == []
+    assert p["impact_models"] == ["dim_fixture"]
+    md, _ = build_report(
+        pr_number="999", baseline_manifest=base, current_manifest=cur, pg_dsn=None, force=False
+    )
+    assert "**Removed tests**" in md
+    assert "`assert_dim_fixture_reconciles`" in md
+    assert "**Models read by the changed tests**" in md
+
+
+def test_deleted_test_on_deleted_model_gives_no_payload(tmp_path):
+    base, cur = _test_only_manifests(tmp_path, add_test=True)
+
+    def edit(b, c):
+        b["nodes"][TEST_UID] = c["nodes"].pop(TEST_UID)
+        b["nodes"][TEST_UID]["depends_on"] = {"nodes": ["model.vantilburg_dwh.gone"]}
+
+    _edit_both(base, cur, edit)
+    assert _build_paths(base, cur) is None
+
+
+def test_generic_test_config_change_is_detected(tmp_path):
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+
+    def edit(b, c):
+        b["nodes"][GENERIC_UID] = _generic_test()
+        c["nodes"][GENERIC_UID] = _generic_test(config={"severity": "warn"})
+
+    _edit_both(base, cur, edit)
+    p = _build_paths(base, cur)
+    assert p is not None
+    assert p["modified_tests"] == ["unique_dim_fixture_id"]
+    assert p["impact_models"] == ["dim_fixture"]
+
+
+def test_generic_test_kwargs_change_is_detected_but_unchanged_is_not(tmp_path):
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+
+    def same(b, c):
+        b["nodes"][GENERIC_UID] = _generic_test()
+        c["nodes"][GENERIC_UID] = _generic_test()
+
+    _edit_both(base, cur, same)
+    assert _build_paths(base, cur) is None
+
+    def changed(b, c):
+        c["nodes"][GENERIC_UID] = _generic_test(
+            test_metadata={"name": "unique", "kwargs": {"column_name": "other"}}
+        )
+
+    _edit_both(base, cur, changed)
+    p = _build_paths(base, cur)
+    assert p is not None and p["modified_tests"] == ["unique_dim_fixture_id"]
+
+
+def test_new_unit_test_gets_payload_for_its_model(tmp_path):
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+    _edit_both(base, cur, lambda b, c: c.setdefault("unit_tests", {}).__setitem__(UNIT_UID, _unit_test()))
+    p = _build_paths(base, cur)
+    assert p is not None
+    assert p["modified_tests"] == ["test_fixture_rule"]
+    assert p["impact_models"] == ["dim_fixture"]
+
+
+def test_unit_test_without_depends_on_falls_back_to_model_field(tmp_path):
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+    _edit_both(
+        base, cur,
+        lambda b, c: c.setdefault("unit_tests", {}).__setitem__(UNIT_UID, _unit_test(depends_on={})),
+    )
+    p = _build_paths(base, cur)
+    assert p is not None and p["impact_models"] == ["dim_fixture"]
+
+
+def test_edited_unit_test_is_detected_and_unchanged_is_not(tmp_path):
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+
+    def same(b, c):
+        b.setdefault("unit_tests", {})[UNIT_UID] = _unit_test()
+        c.setdefault("unit_tests", {})[UNIT_UID] = _unit_test()
+
+    _edit_both(base, cur, same)
+    assert _build_paths(base, cur) is None
+
+    _edit_both(base, cur, lambda b, c: c["unit_tests"][UNIT_UID].__setitem__("expect", {"rows": [{"a": 2}]}))
+    p = _build_paths(base, cur)
+    assert p is not None and p["modified_tests"] == ["test_fixture_rule"]
+
+
+def test_removed_unit_test_is_listed(tmp_path):
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+    _edit_both(base, cur, lambda b, c: b.setdefault("unit_tests", {}).__setitem__(UNIT_UID, _unit_test()))
+    p = _build_paths(base, cur)
+    assert p is not None
+    assert p["removed_tests"] == ["test_fixture_rule"]
+    assert p["impact_models"] == ["dim_fixture"]
+
+
+def test_unit_test_from_dependency_package_is_ignored(tmp_path):
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+    _edit_both(
+        base, cur,
+        lambda b, c: c.setdefault("unit_tests", {}).__setitem__(
+            "unit_test.elementary.m.t", _unit_test(package_name="elementary")
+        ),
+    )
+    assert _build_paths(base, cur) is None

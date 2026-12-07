@@ -137,10 +137,14 @@ def _markdown_from_payload(payload: dict) -> str:
     if modified_tests:
         lines.extend(["", "**Changed tests**", ""])
         lines.extend(f"- `{name}`" for name in modified_tests)
+    removed_tests = payload.get("removed_tests") or []
+    if removed_tests:
+        lines.extend(["", "**Removed tests**", ""])
+        lines.extend(f"- `{name}`" for name in removed_tests)
     if downstream:
         heading = (
             "**Models read by the changed tests**"
-            if modified_tests and not modified
+            if (modified_tests or removed_tests) and not modified
             else "**Impact closure (downstream)**"
         )
         lines.extend(["", heading, ""])

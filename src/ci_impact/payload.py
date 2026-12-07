@@ -20,7 +20,8 @@ from .incremental_gate import build_incremental_full_refresh_gate
 
 from .manifest import (
     load_manifest, model_nodes, child_map, checksum_by_name, directly_modified,
-    directly_modified_tests, models_under_tests,
+    directly_modified_tests, models_under_removed_tests, models_under_tests,
+    removed_tests, test_display_name_of,
     closure, node_tags, node_consumers, unique_id_for_model,
     model_edges_in_dag, parent_models_in_dag, materialized_for_model, _node_by_name,
 )
@@ -164,7 +165,10 @@ def build_impact_payload(
     # Exposures follow the model closure of the edited models only; models that
     # are in the impact view just because a changed test reads them add none.
     closure_models: set[str] = set()
-    under_tests = models_under_tests(current, modified_tests)
+    gone_tests = removed_tests(baseline, current)
+    under_tests = models_under_tests(current, modified_tests) | models_under_removed_tests(
+        baseline, current, gone_tests
+    )
     if modified:
         closure_models = closure(current, modified, max_depth)
         impact_models = closure_models | under_tests
@@ -352,10 +356,8 @@ def build_impact_payload(
         "labels": payload_labels(),
         "risk": risk,
         "modified": modified_in_dag,
-        "modified_tests": sorted(
-            (current.get("nodes", {}).get(uid) or {}).get("name", uid)
-            for uid in modified_tests
-        ),
+        "modified_tests": sorted(test_display_name_of(current, uid) for uid in modified_tests),
+        "removed_tests": sorted(test_display_name_of(baseline, uid) for uid in gone_tests),
         "ci_excluded_modified": ci_excluded_modified,
         "impact_models": sorted(impact_models),
         "dag_models": sorted(dag_models),

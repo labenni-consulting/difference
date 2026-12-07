@@ -129,6 +129,7 @@ class ImpactPayload(TypedDict, total=False):
     risk: RiskBlock
     modified: list[str]
     modified_tests: list[str]
+    removed_tests: list[str]
     ci_excluded_modified: list[str]
     impact_models: list[str]
     dag_models: list[str]
