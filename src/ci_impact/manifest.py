@@ -231,6 +231,28 @@ def _node_by_name(manifest: dict[str, Any], model_name: str) -> dict[str, Any] |
     return None
 
 
+def _meta_says_pii(holder: dict[str, Any]) -> bool:
+    meta = dict(holder.get("meta") or {})
+    meta.update((holder.get("config") or {}).get("meta") or {})
+    return bool(meta.get("pii"))
+
+
+def pii_columns(manifest: dict[str, Any], model_name: str) -> set[str] | None:
+    """Lower-cased columns marked ``meta.pii`` on a model (YAML ``meta:`` or ``config: meta:``).
+
+    ``None`` means: treat every column as personal data, because the model itself is
+    marked ``meta.pii`` or the manifest does not know the model.
+    """
+    node = _node_by_name(manifest, model_name)
+    if node is None or _meta_says_pii(node):
+        return None
+    return {
+        str(name).lower()
+        for name, col in (node.get("columns") or {}).items()
+        if isinstance(col, dict) and _meta_says_pii(col)
+    }
+
+
 def materialized_for_model(manifest: dict[str, Any], model_name: str) -> str | None:
     node = _node_by_name(manifest, model_name)
     return ((node or {}).get("config") or {}).get("materialized")

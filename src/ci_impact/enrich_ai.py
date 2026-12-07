@@ -5,6 +5,12 @@ Generates per-model general summaries (``m["ai_summary"]``) and per-column chang
 explanations (``c["ai_explanation"]``) via read-only/tool-free ``claude -p`` calls.
 Fail-soft by design: missing CLI, expired auth, or timeouts leave the rest of the
 impact report intact and record the skip reason under ``datadiff["ai_summary"]``.
+
+Row values from prod stay out of the prompt by default: the model sees column names,
+row counts and column profiles (counts, nulls, sums), never sample rows or the old/new
+values of a change. Set ``ai_send_sample_values: true`` in ``pr_impact_config.yml`` to
+send sample rows and value transitions; columns marked ``meta.pii`` in the dbt manifest
+are then masked, and without a readable manifest no values are sent at all.
 """
 from __future__ import annotations
 
@@ -22,6 +28,7 @@ import sys
 from typing import Any
 from collections.abc import Callable
 
+from .manifest import pii_columns
 from .payload import load_config
 
 MAX_MODELS_PER_BATCH = 4
@@ -33,6 +40,8 @@ MAX_SAMPLE_ROWS = 5
 MAX_SAMPLE_CELLS = 6
 DEFAULT_TIMEOUT_SECS = 120
 DEFAULT_MODEL = "sonnet"
+PII_MASK = "<pii>"
+ROOT = Path(os.environ.get("CI_IMPACT_ROOT") or Path.cwd())
 
 _SECRET_ENV_VARS = frozenset({
     "GH_TOKEN",
@@ -93,12 +102,13 @@ Regels voor je antwoord:
      c) **Bronverloop / tijdsverschil tussen prod en build**: als `sql_diff` leeg is (of enkel commentaar raakt), of een draaitijdstip op alle rijen verspringt, óf wanneer `prod` nieuwere orders/leveringen/retouren heeft die in een oudere persoonlijke build nog ontbreken (bijv. duizenden 'verwijderde' rijen en aantallen zoals `qty_shipped` / `qty_returned` die van `1+` naar `0` gaan of statussen die van afgerond naar openstaand lijken terug te vallen terwijl `built` onbekend is of ver uit elkaar ligt). Benoem dit expliciet als waarschijnlijk tijdsverschil tussen prod en de build.
 4. `columns` (uitleg per gewijzigde, nieuwe of verwijderde kolom):
    - Lever voor **elke** kolom in `hot_columns` van het model precies één item met exact dezelfde `name`.
-   - `explanation`: precies 1 bondige zin (max. ~25 woorden) die verklaart waarom deze kolom verandert en wat de waardeverschuiving (`transitions` / `profile` / `code`) inhoudelijk betekent.
+   - `explanation`: precies 1 bondige zin (max. ~25 woorden) die verklaart waarom deze kolom verandert en wat de waardeverschuiving (`transitions` / `profile` / `code`, voor zover aanwezig) inhoudelijk betekent.
+   - Ontbreken `transitions` of `sample_rows`, of staat er `<pii>`, verzin dan geen waarden: verklaar op basis van aantallen, `profile`, `code` en `sql_diff`.
    - Als `hot_columns` leeg is, geef `"columns": []`.
 5. `columns_summary` (1 tot 2 bondige zinnen voor de sectie **Columns**):
    - Leg uit wat er op kolomniveau gebeurt: welke kolommen zijn toegevoegd/verwijderd/gewijzigd, óf dat alle inhoudelijke kolommen gelijk blijven op het koppelveld (`key`) en welke kolommen eventueel worden genegeerd (`ignored_columns`).
 6. `rows_summary` (1 tot 2 bondige zinnen voor de sectie **Rows**):
-   - Verklaar concreet wat de `changed`, `added` en/of `removed` rijen (of de nieuwe rijen bij `status = "new"`) inhoudelijk voorstellen op basis van `rows`, `sql_diff` en `sample_rows`.
+   - Verklaar concreet wat de `changed`, `added` en/of `removed` rijen (of de nieuwe rijen bij `status = "new"`) inhoudelijk voorstellen op basis van `rows`, `sql_diff` en (indien aanwezig) `sample_rows`.
 7. `code_summary` (1 tot 2 bondige zinnen voor de sectie **Code behind this diff**):
    - Leg uit wat de SQL-wijziging in `sql_diff` concreet doet (of bij `origin = "inherited"` dat de SQL van dit model zelf ongewijzigd is).
 8. `lineage_summary` (1 tot 2 bondige zinnen voor de sectie **Column lineage**):
@@ -167,7 +177,17 @@ def _compact_profile(profile: dict[str, Any] | None) -> dict[str, Any] | None:
     return {"prod": prod, "ci": ci} if prod or ci else None
 
 
-def _pick_sample_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _mask_cells(cells: dict[str, Any], pii: set[str]) -> dict[str, Any]:
+    return {c: (PII_MASK if c.lower() in pii else v) for c, v in cells.items()}
+
+
+def _is_pii(name: str, pii: set[str] | None) -> bool:
+    return pii is None or name.lower() in pii
+
+
+def _pick_sample_rows(
+    rows: list[dict[str, Any]], pii: set[str], key_is_pii: bool,
+) -> list[dict[str, Any]]:
     picked: list[dict[str, Any]] = []
     quotas = {"changed": 3, "added": 1, "removed": 1}
     seen = {"changed": 0, "added": 0, "removed": 0}
@@ -176,15 +196,20 @@ def _pick_sample_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if seen.get(kind, 0) >= quotas.get(kind, 0):
             continue
         seen[kind] = seen.get(kind, 0) + 1
-        cells = dict(list((r.get("cells") or {}).items())[:MAX_SAMPLE_CELLS])
-        picked.append({"key": r.get("key"), "kind": kind, "cells": cells})
+        cells = _mask_cells(dict(list((r.get("cells") or {}).items())[:MAX_SAMPLE_CELLS]), pii)
+        key = PII_MASK if key_is_pii else r.get("key")
+        picked.append({"key": key, "kind": kind, "cells": cells})
         if len(picked) >= MAX_SAMPLE_ROWS:
             break
     return picked
 
 
-def _distill_hot_column(c: dict[str, Any]) -> dict[str, Any]:
-    """Build a compact digest for one changed/added/removed column."""
+def _distill_hot_column(c: dict[str, Any], *, send_values: bool, pii: set[str] | None) -> dict[str, Any]:
+    """Build a compact digest for one changed/added/removed column.
+
+    Old/new values only go along when ``send_values`` is set and the column is not PII;
+    otherwise only the row count per transition is kept.
+    """
     tp, tc = c.get("type_prod"), c.get("type_ci")
     col_type = f"{tp} -> {tc}" if tp and tc and tp != tc else (tc or tp)
     entry: dict[str, Any] = {"name": c["name"], "status": c["status"], "type": col_type}
@@ -200,8 +225,15 @@ def _distill_hot_column(c: dict[str, Any]) -> dict[str, Any]:
             "expression": (cc.get("expression") or "")[:MAX_EXPR_CHARS] or None,
         }
     if c.get("transitions"):
-        entry["transitions"] = c["transitions"][:5]
+        top = c["transitions"][:5]
+        if send_values and not _is_pii(c["name"], pii):
+            entry["transitions"] = top
+        else:
+            entry["transition_rows"] = [t.get("rows") for t in top]
     prof = _compact_profile(c.get("profile"))
+    if prof and _is_pii(c["name"], pii):
+        prof = {side: {k: v for k, v in (p or {}).items() if k not in ("mn", "mx")} or None
+                for side, p in prof.items()}
     if prof:
         entry["profile"] = prof
     return entry
@@ -210,8 +242,17 @@ def _distill_hot_column(c: dict[str, Any]) -> dict[str, Any]:
 def distill_model_for_ai(
     m: dict[str, Any],
     payload_model: dict[str, Any] | None = None,
+    *,
+    send_values: bool = False,
+    pii: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Build a compact, token-efficient JSON digest of one model's data diff."""
+    """Build a compact, token-efficient JSON digest of one model's data diff.
+
+    ``pii`` holds the lower-cased PII column names; ``None`` marks the whole model as
+    personal data, which sends no values for it even when ``send_values`` is set.
+    """
+    if pii is None:
+        send_values = False
     code = m.get("code") or {}
     sql_diff = code.get("sql_diff") or (payload_model or {}).get("sql_diff")
     cols = m.get("columns") or []
@@ -221,7 +262,7 @@ def distill_model_for_ai(
         for c in cols if c.get("status") == "ignored"
     ]
     hot_cols = [
-        _distill_hot_column(c)
+        _distill_hot_column(c, send_values=send_values, pii=pii)
         for c in cols if c.get("status") in ("changed", "added", "removed")
     ]
 
@@ -254,9 +295,11 @@ def distill_model_for_ai(
         out["dup_keys"] = m["dup_keys"]
     if ignored_cols:
         out["ignored_columns"] = ignored_cols
-    samples = _pick_sample_rows(m.get("rows") or [])
-    if samples:
-        out["sample_rows"] = samples
+    if send_values and pii is not None:
+        key_is_pii = any(k.strip().lower() in pii for k in str(m.get("key") or "").split(","))
+        samples = _pick_sample_rows(m.get("rows") or [], pii, key_is_pii)
+        if samples:
+            out["sample_rows"] = samples
     return out
 
 
@@ -488,6 +531,26 @@ def _ai_skip_reason(
     return None
 
 
+def _sample_values_manifest(
+    cfg: dict[str, Any], manifest_path: Path | None,
+) -> tuple[dict[str, Any] | None, str]:
+    """Manifest for PII masking when sample values are switched on, else ``None``.
+
+    Fails closed: without a readable manifest there is no way to tell PII columns
+    apart, so no row values are sent.
+    """
+    if cfg.get("ai_send_sample_values") is not True:
+        return None, "off"
+    path = manifest_path or ROOT / "target" / "manifest.json"
+    try:
+        manifest = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        return None, f"off: no readable manifest for PII masking ({exc.__class__.__name__})"
+    if not isinstance(manifest, dict):
+        return None, "off: no readable manifest for PII masking"
+    return manifest, "on (meta.pii masked)"
+
+
 def enrich_payload_with_ai(
     payload: dict[str, Any],
     *,
@@ -497,6 +560,7 @@ def enrich_payload_with_ai(
     max_workers: int = 3,
     timeout_secs: int = DEFAULT_TIMEOUT_SECS,
     runner: Callable[[str], dict[str, Any]] | None = None,
+    manifest_path: Path | None = None,
 ) -> dict[str, Any]:
     """Generate Dutch AI summaries for changed models in ``payload["datadiff"]``."""
     dd = payload.get("datadiff")
@@ -535,7 +599,16 @@ def enrich_payload_with_ai(
         return meta
 
     pr_roots = _pr_root_context(dd_models)
-    distilled = [distill_model_for_ai(m, payload_by_name.get(m["model"])) for m in targets]
+    manifest, sample_values = _sample_values_manifest(cfg, manifest_path)
+    distilled = [
+        distill_model_for_ai(
+            m,
+            payload_by_name.get(m["model"]),
+            send_values=manifest is not None,
+            pii=pii_columns(manifest, m["model"]) if manifest is not None else set(),
+        )
+        for m in targets
+    ]
     call_fn: Callable[[str], dict[str, Any]] = runner or (
         lambda prompt: run_claude_batch(prompt, model=chosen_model, timeout_secs=timeout_secs)
     )
@@ -551,6 +624,7 @@ def enrich_payload_with_ai(
             "model": chosen_model,
             "models_summarized": total_summarized,
             "newly_summarized": applied,
+            "sample_values": sample_values,
             "generated_at": datetime.now(timezone.utc).isoformat(),
         }
         if errors:
@@ -569,6 +643,11 @@ def main() -> int:
     parser.add_argument("--force", action="store_true", help="Re-generate even if ai_summary exists")
     parser.add_argument("--max-workers", type=int, default=3, help="Parallel batch workers")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_SECS, help="Timeout per batch (s)")
+    parser.add_argument(
+        "--manifest", type=Path, default=None,
+        help="dbt manifest for meta.pii masking when ai_send_sample_values is on "
+             "(default: target/manifest.json)",
+    )
     args = parser.parse_args()
 
     if not args.input.exists():
@@ -583,6 +662,7 @@ def main() -> int:
         force=args.force,
         max_workers=args.max_workers,
         timeout_secs=args.timeout,
+        manifest_path=args.manifest,
     )
     if meta.get("enabled"):
         print(

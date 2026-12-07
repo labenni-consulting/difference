@@ -167,3 +167,118 @@ def test_enrich_payload_fails_soft_on_skip_env_or_runner_error(monkeypatch):
         runner=lambda _: (_ for _ in ()).throw(RuntimeError("auth expired")),
     )
     assert meta_err["enabled"] is False and "auth expired" in meta_err["reason"]
+
+
+def _pii_payload() -> dict:
+    """One changed customer model with a PII key, a PII column and a harmless column."""
+    return {
+        "models": [],
+        "datadiff": {
+            "enabled": True,
+            "models": [
+                {
+                    "model": "stg_customer",
+                    "status": "changed",
+                    "origin": "own",
+                    "key": "customer_no",
+                    "rows_prod": 10,
+                    "rows_ci": 10,
+                    "rows_changed": 2,
+                    "columns": [
+                        {"name": "customer_no", "status": "key"},
+                        {
+                            "name": "email", "status": "changed", "changed_rows": 2,
+                            "transitions": [{"old": "jan@example.nl", "new": "piet@example.nl", "rows": 2}],
+                            "profile": {"prod": {"kind": "text", "n": 10, "distinct": 9, "nulls": 0},
+                                        "ci": {"kind": "text", "n": 10, "distinct": 9, "nulls": 0}},
+                        },
+                        {
+                            "name": "city_group", "status": "changed", "changed_rows": 2,
+                            "transitions": [{"old": "Noord", "new": "Zuid", "rows": 2}],
+                        },
+                    ],
+                    "rows": [{
+                        "key": "C-00042",
+                        "kind": "changed",
+                        "cells": {
+                            "email": {"old": "jan@example.nl", "new": "piet@example.nl"},
+                            "city_group": {"old": "Noord", "new": "Zuid"},
+                        },
+                    }],
+                },
+            ],
+        },
+    }
+
+
+def _manifest_file(tmp_path: Path, *, model_meta: dict | None = None) -> Path:
+    node = {
+        "resource_type": "model",
+        "name": "stg_customer",
+        "meta": model_meta or {},
+        "columns": {
+            "customer_no": {"name": "customer_no", "meta": {"pii": True}},
+            "Email": {"name": "Email", "config": {"meta": {"pii": True}}},
+            "city_group": {"name": "city_group", "meta": {}},
+        },
+    }
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps({"nodes": {"model.p.stg_customer": node}}))
+    return path
+
+
+def _run_capturing_prompt(monkeypatch, cfg: dict, **kwargs) -> tuple[str, dict]:
+    monkeypatch.delenv("CI_IMPACT_SKIP_AI", raising=False)
+    monkeypatch.setattr(A, "load_config", lambda: cfg)
+    prompts: list[str] = []
+
+    def fake_runner(prompt: str) -> dict:
+        prompts.append(prompt)
+        return {"models": []}
+
+    payload = _pii_payload()
+    A.enrich_payload_with_ai(payload, runner=fake_runner, **kwargs)
+    assert len(prompts) == 1
+    return prompts[0], payload["datadiff"]["ai_summary"]
+
+
+def test_default_sends_no_row_values(monkeypatch, tmp_path: Path):
+    prompt, meta = _run_capturing_prompt(monkeypatch, {}, manifest_path=_manifest_file(tmp_path))
+    for value in ("jan@example.nl", "piet@example.nl", "C-00042", "Noord", "Zuid"):
+        assert value not in prompt
+    assert "sample_rows" not in prompt
+    assert '"transition_rows": [2]' in prompt  # counts survive
+    assert "city_group" in prompt and "email" in prompt  # column names survive
+
+
+def test_sample_values_opt_in_masks_pii_columns_and_key(monkeypatch, tmp_path: Path):
+    prompt, meta = _run_capturing_prompt(
+        monkeypatch, {"ai_send_sample_values": True}, manifest_path=_manifest_file(tmp_path),
+    )
+    assert "Noord" in prompt and "Zuid" in prompt  # non-PII values go along
+    for value in ("jan@example.nl", "piet@example.nl", "C-00042"):
+        assert value not in prompt
+    body = json.loads(prompt.split("\n\n", 1)[1])
+    sample = body["models_to_explain"][0]["sample_rows"][0]
+    assert sample["key"] == A.PII_MASK
+    assert sample["cells"]["email"] == A.PII_MASK
+    assert meta["sample_values"].startswith("on")
+
+
+def test_sample_values_opt_in_without_manifest_sends_nothing(monkeypatch, tmp_path: Path):
+    prompt, meta = _run_capturing_prompt(
+        monkeypatch, {"ai_send_sample_values": True}, manifest_path=tmp_path / "missing.json",
+    )
+    for value in ("jan@example.nl", "C-00042", "Noord", "Zuid"):
+        assert value not in prompt
+    assert meta["sample_values"].startswith("off: no readable manifest")
+
+
+def test_sample_values_opt_in_skips_model_marked_pii(monkeypatch, tmp_path: Path):
+    prompt, _ = _run_capturing_prompt(
+        monkeypatch, {"ai_send_sample_values": True},
+        manifest_path=_manifest_file(tmp_path, model_meta={"pii": True}),
+    )
+    for value in ("jan@example.nl", "C-00042", "Noord", "Zuid"):
+        assert value not in prompt
+    assert "sample_rows" not in prompt
