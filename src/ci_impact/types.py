@@ -148,3 +148,4 @@ class ImpactPayload(TypedDict, total=False):
     pilot_tag: str
     pilot_only: bool
     incremental_full_refresh_gate: dict[str, Any]
+    test_diffs: dict[str, Any] | None

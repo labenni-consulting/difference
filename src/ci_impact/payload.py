@@ -131,6 +131,42 @@ def risk_verdict(
     return {"level": level, "reasons": reasons or ["No high-risk signals detected."]}
 
 
+def _build_test_diffs(
+    *,
+    modified_tests: set[str],
+    tests_manifest: Path | None,
+    current: dict[str, Any],
+    prod_baseline: dict[str, Any],
+    cfg: dict[str, Any],
+    pg_dsn: str | None,
+    duckdb_path: str | Path | None,
+    prod_duckdb_path: str | Path | None,
+    base_ref: str,
+    root: str,
+) -> dict[str, Any] | None:
+    """Result diff per changed test; ``None`` when the PR changes no test."""
+    if not modified_tests:
+        return None
+    if not tests_manifest or not Path(tests_manifest).exists():
+        return {"enabled": False, "reason": "no compiled tests manifest (--tests-manifest)", "tests": []}
+    try:
+        from .testdiff import build as build_testdiff
+
+        return build_testdiff(
+            test_uids=sorted(modified_tests),
+            tests_manifest=json.loads(Path(tests_manifest).read_text()),
+            current=current,
+            prod_baseline=prod_baseline,
+            cfg=cfg,
+            dsn=pg_dsn,
+            duckdb_path=Path(duckdb_path) if duckdb_path else None,
+            prod_duckdb_path=Path(prod_duckdb_path) if prod_duckdb_path else None,
+            sql_diff_for=lambda path: git_diff_for_path(path, base_ref, root),
+        )
+    except Exception as exc:  # noqa: BLE001
+        return {"enabled": False, "reason": str(exc), "tests": []}
+
+
 def build_impact_payload(
     *,
     pr_number: str,
@@ -142,6 +178,7 @@ def build_impact_payload(
     prod_baseline_manifest: Path | None = None,
     duckdb_path: str | Path | None = None,
     prod_duckdb_path: str | Path | None = None,
+    tests_manifest: Path | None = None,
 ) -> ImpactPayload | None:
     cfg = load_config()
     pilot_tag = cfg.get("pilot_tag", "pr_impact_pilot")
@@ -324,6 +361,19 @@ def build_impact_payload(
         except Exception as exc:  # noqa: BLE001
             datadiff_payload = {"enabled": False, "reason": str(exc), "models": [], "skipped": []}
 
+    test_diffs = _build_test_diffs(
+        modified_tests=modified_tests,
+        tests_manifest=tests_manifest,
+        current=current,
+        prod_baseline=prod_baseline,
+        cfg=cfg,
+        pg_dsn=pg_dsn,
+        duckdb_path=resolved_duckdb,
+        prod_duckdb_path=resolved_prod_duckdb,
+        base_ref=base_ref,
+        root=root,
+    )
+
     risk = risk_verdict(
         models_payload=models_payload,
         tests_payload=tests_payload,
@@ -376,5 +426,6 @@ def build_impact_payload(
         "pilot_tag": pilot_tag,
         "pilot_only": pilot_only,
         "datadiff": datadiff_payload,
+        "test_diffs": test_diffs,
         "incremental_full_refresh_gate": incremental_gate,
     }

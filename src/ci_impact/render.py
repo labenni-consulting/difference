@@ -60,6 +60,7 @@ def render_page(payload: dict) -> str:
     js = (_assets / "ci_impact_page.js").read_text().rstrip()
     diff_js = (_assets / "ci_impact_diff.js").read_text().rstrip()
     lineage_js = (_assets / "ci_impact_lineage.js").read_text().rstrip()
+    test_js = (_assets / "ci_impact_test.js").read_text().rstrip()
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -96,6 +97,8 @@ def render_page(payload: dict) -> str:
     </nav>
     <div class="side-label">Models</div>
     <nav id="diff-tree" data-testid="diff-tree" aria-label="Models in this PR"></nav>
+    <div class="side-label" id="test-tree-label" hidden>Tests</div>
+    <nav id="test-tree" data-testid="test-tree" aria-label="Changed tests in this PR"></nav>
   </aside>
   <main>
     <section id="overview" class="panel active">
@@ -147,6 +150,9 @@ def render_page(payload: dict) -> str:
         <p id="columns-empty" class="muted" hidden>No column lineage edges for models in this closure.</p>
       </details>
     </section>
+    <section id="test" class="panel">
+      <div id="test-main" data-testid="test-main"></div>
+    </section>
     <section id="lineage" class="panel">
       <div class="card" id="lineage-graph-card">
         <h2>Impact graph</h2>
@@ -170,6 +176,9 @@ def render_page(payload: dict) -> str:
   </script>
   <script>
 {lineage_js}
+  </script>
+  <script>
+{test_js}
   </script>
 </body>
 </html>

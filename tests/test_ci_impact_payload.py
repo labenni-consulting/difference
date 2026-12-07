@@ -603,3 +603,44 @@ def test_unit_test_from_dependency_package_is_ignored(tmp_path):
         ),
     )
     assert _build_paths(base, cur) is None
+
+
+def test_test_diffs_without_tests_manifest_says_why(tmp_path):
+    base, cur = _test_only_manifests(tmp_path, add_test=True)
+    p = L.build_impact_payload(
+        pr_number="999", baseline_manifest=base, current_manifest=cur, pg_dsn=None, force=False
+    )
+    assert p["test_diffs"] == {
+        "enabled": False, "reason": "no compiled tests manifest (--tests-manifest)", "tests": [],
+    }
+
+
+def test_test_diffs_none_when_no_test_changed():
+    from ci_impact.payload import _build_test_diffs
+
+    assert _build_test_diffs(
+        modified_tests=set(), tests_manifest=None, current={}, prod_baseline={}, cfg={}, pg_dsn=None,
+        duckdb_path=None, prod_duckdb_path=None, base_ref="origin/main", root=".",
+    ) is None
+
+
+def test_test_diffs_run_with_tests_manifest(tmp_path, monkeypatch):
+    import ci_impact.testdiff as td
+
+    base, cur = _test_only_manifests(tmp_path, add_test=True)
+    tm = tmp_path / "tests_manifest.json"
+    tm.write_text(json.dumps({"nodes": {}}))
+    seen = {}
+
+    def fake_build(**kw):
+        seen.update(kw)
+        return {"enabled": True, "reason": None, "tests": [{"name": "x"}]}
+
+    monkeypatch.setattr(td, "build", fake_build)
+    p = L.build_impact_payload(
+        pr_number="999", baseline_manifest=base, current_manifest=cur, pg_dsn=None, force=False,
+        tests_manifest=tm,
+    )
+    assert p["test_diffs"]["tests"] == [{"name": "x"}]
+    assert seen["test_uids"] == [TEST_UID]
+    assert seen["tests_manifest"] == {"nodes": {}}

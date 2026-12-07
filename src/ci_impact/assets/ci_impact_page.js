@@ -5,6 +5,7 @@
       parity: '/ci/parity',
       lineage: '/ci/lineage',
       columns: '/ci/columns',
+      test: '/ci/test',
     };
     const PATH_TABS = Object.fromEntries(
       Object.entries(TAB_PATHS).map(([tab, path]) => [path, tab])
@@ -255,7 +256,7 @@
       const excluded = new Set(data.ci_excluded_modified || []);
       const changedTests = data.modified_tests || [];
       const testsHtml = changedTests.length
-        ? '<p data-testid="changed-tests">Changed tests: ' + changedTests.map(t => '<code>' + esc(t) + '</code>').join(', ') + '</p>'
+        ? '<p data-testid="changed-tests">Changed tests: ' + changedTests.map(t => '<a href="' + tabUrl('test', encodeURIComponent(t)) + '" data-open-test="' + esc(t) + '"><code>' + esc(t) + '</code></a>').join(', ') + '</p>'
         : '';
       const removedTests = data.removed_tests || [];
       const removedHtml = removedTests.length
