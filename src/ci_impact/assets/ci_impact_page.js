@@ -70,6 +70,7 @@
 
     function modelRole(name) {
       if (modified.has(name)) return 'modified';
+      if (!modified.size && ((data.modified_tests || []).length || (data.removed_tests || []).length)) return 'read by changed tests';
       return 'downstream';
     }
 
@@ -252,10 +253,18 @@
       const el = document.getElementById('overview-results');
       const ciRows = Object.fromEntries(rowStats.map(r => [r.model, r.ci_rows]));
       const excluded = new Set(data.ci_excluded_modified || []);
-      if (!modelNames.length) { el.innerHTML = '<p class="muted">No models in this report.</p>'; return; }
+      const changedTests = data.modified_tests || [];
+      const testsHtml = changedTests.length
+        ? '<p data-testid="changed-tests">Changed tests: ' + changedTests.map(t => '<code>' + esc(t) + '</code>').join(', ') + '</p>'
+        : '';
+      const removedTests = data.removed_tests || [];
+      const removedHtml = removedTests.length
+        ? '<p data-testid="removed-tests">Removed tests: ' + removedTests.map(t => '<code>' + esc(t) + '</code>').join(', ') + '</p>'
+        : '';
+      if (!modelNames.length) { el.innerHTML = testsHtml + removedHtml + '<p class="muted">No models in this report.</p>'; return; }
       const order = { error: 0, changed: 1, new: 2, identical: 3, skipped: 4, unknown: 5 };
       const sorted = [...modelNames].sort((a, b) => (order[modelState(a).cls] - order[modelState(b).cls]) || a.localeCompare(b));
-      el.innerHTML = '<table data-testid="overview-results"><thead><tr><th>model</th><th>status</th><th>rows (build)</th><th>differs</th><th>columns</th></tr></thead><tbody>' + sorted.map(n => {
+      el.innerHTML = testsHtml + removedHtml + '<table data-testid="overview-results"><thead><tr><th>model</th><th>status</th><th>rows (build)</th><th>differs</th><th>columns</th></tr></thead><tbody>' + sorted.map(n => {
         const d = ddBy[n], st = modelState(n);
         const cols = d ? (d.columns || []) : [];
         const c = k => cols.filter(x => x.status === k).length;

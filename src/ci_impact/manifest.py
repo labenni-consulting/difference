@@ -86,6 +86,119 @@ def directly_modified(baseline: dict[str, Any], current: dict[str, Any]) -> set[
     }
 
 
+def _dump(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, default=str)
+
+
+def _unit_tests(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return manifest.get("unit_tests") or {}
+
+
+def _root_test_entries(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Root-package ``test.`` nodes and ``unit_test.`` entries, by unique_id."""
+    project = project_name(manifest)
+    out: dict[str, dict[str, Any]] = {}
+    for uid, node in manifest.get("nodes", {}).items():
+        if uid.startswith("test."):
+            out[uid] = node
+    for uid, node in _unit_tests(manifest).items():
+        if uid.startswith("unit_test."):
+            out[uid] = node
+    return {
+        uid: node
+        for uid, node in out.items()
+        if not project or node.get("package_name") == project
+    }
+
+
+def _test_fingerprint(uid: str, node: dict[str, Any]) -> str:
+    """What makes a test count as edited: checksum, else its unrendered config/kwargs (unit tests: their data)."""
+    raw = node.get("checksum")
+    # Nodes carry {"name", "checksum"}; dbt unit tests carry the checksum as a plain string.
+    checksum = raw.get("checksum", "") if isinstance(raw, dict) else (raw or "")
+    if uid.startswith("unit_test."):
+        if checksum:
+            return checksum
+        return _dump({k: node.get(k) for k in ("given", "expect", "overrides", "config")})
+    # Compare the config as written, not as rendered: a severity like
+    # "{{ 'warn' if target.name == 'ci' else 'error' }}" renders differently per
+    # target, so the rendered config differs between a baseline and a PR manifest
+    # parsed under different targets. dbt's own state:modified does the same.
+    config = node.get("unrendered_config")
+    if config is None:
+        config = node.get("config")
+    return _dump([checksum, config, (node.get("test_metadata") or {}).get("kwargs")])
+
+
+def test_entry_of(manifest: dict[str, Any], uid: str) -> dict[str, Any]:
+    return (manifest.get("nodes", {}).get(uid) or _unit_tests(manifest).get(uid) or {})
+
+
+def test_display_name_of(manifest: dict[str, Any], uid: str) -> str:
+    return test_entry_of(manifest, uid).get("name", uid)
+
+
+def directly_modified_tests(baseline: dict[str, Any], current: dict[str, Any]) -> set[str]:
+    """Root-package tests (``test.`` and dbt unit tests) that are new or edited (unique_ids).
+
+    Singular tests are edited when their file checksum changes. Generic tests carry an
+    empty checksum, so they are edited when their ``config`` or ``test_metadata.kwargs``
+    differ. Unit tests compare their checksum, else their given/expect/overrides/config.
+    """
+    prev = {uid: _test_fingerprint(uid, n) for uid, n in _root_test_entries(baseline).items()}
+    return {
+        uid
+        for uid, node in _root_test_entries(current).items()
+        if uid not in prev or prev[uid] != _test_fingerprint(uid, node)
+    }
+
+
+def removed_tests(baseline: dict[str, Any], current: dict[str, Any]) -> set[str]:
+    """Root-package tests (incl. unit tests) in the baseline that no longer exist (unique_ids)."""
+    now = _root_test_entries(current)
+    return {
+        uid
+        for uid in _root_test_entries(baseline)
+        if uid not in now and uid not in current.get("nodes", {}) and uid not in _unit_tests(current)
+    }
+
+
+def _models_read_by(
+    entries: dict[str, dict[str, Any]], source: dict[str, Any], keep: set[str]
+) -> set[str]:
+    """Names of root-package models (in ``keep``) that the given tests read.
+
+    ``source`` resolves model uids to names; a unit test without a usable
+    ``depends_on`` falls back to its ``model`` field.
+    """
+    name_by_uid = {uid: n.get("name") for uid, n in model_nodes(source).items()}
+    out: set[str] = set()
+    for node in entries.values():
+        found = {
+            name_by_uid.get(dep)
+            for dep in (node.get("depends_on") or {}).get("nodes", [])
+        } & keep
+        model = node.get("model")
+        if not found and isinstance(model, str) and model in keep:
+            found = {model}
+        out |= found
+    return out
+
+
+def models_under_tests(manifest: dict[str, Any], test_uids: set[str]) -> set[str]:
+    """Root-package model names the given tests read from."""
+    entries = {uid: test_entry_of(manifest, uid) for uid in test_uids}
+    return _models_read_by(entries, manifest, project_model_names(manifest))
+
+
+def models_under_removed_tests(
+    baseline: dict[str, Any], current: dict[str, Any], test_uids: set[str]
+) -> set[str]:
+    """Root-package models that still exist in current and were read by the removed tests."""
+    entries = {uid: test_entry_of(baseline, uid) for uid in test_uids}
+    return _models_read_by(entries, baseline, project_model_names(current))
+
+
 def contract_or_column_changed(baseline: dict[str, Any], current: dict[str, Any]) -> set[str]:
     """Models whose YAML column contracts/types changed without a SQL checksum delta."""
     prev_by_uid = model_nodes(baseline)

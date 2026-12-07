@@ -83,6 +83,18 @@ def _markdown_incremental_gate_section(gate: dict | None) -> list[str]:
     return lines
 
 
+
+TEST_LIST_CAP = 50
+
+
+def _capped_names(names: list[str], cap: int = TEST_LIST_CAP) -> list[str]:
+    """Bullet list of test names, cut at ``cap`` so a large PR stays under GitHub's comment limit."""
+    lines = [f"- `{name}`" for name in names[:cap]]
+    if len(names) > cap:
+        lines.append(f"- … and {len(names) - cap} more")
+    return lines
+
+
 def _markdown_from_payload(payload: dict) -> str:
     cfg = load_config()
     marker = cfg.get("comment_marker", "### 📊 dbt slim-CI impact")
@@ -128,12 +140,26 @@ def _markdown_from_payload(payload: dict) -> str:
     dag_block = render_pr_comment_dag(payload)
     if dag_block:
         lines.extend([dag_block.rstrip(), ""])
-    lines.extend(["**Directly modified**", ""])
-    for name in payload.get("modified", []):
-        suffix = CI_EXCLUDE_LIST_SUFFIX if name in ci_excluded else ""
-        lines.append(f"- `{name}`{suffix}")
+    if payload.get("modified"):
+        lines.extend(["**Directly modified**", ""])
+        for name in payload["modified"]:
+            suffix = CI_EXCLUDE_LIST_SUFFIX if name in ci_excluded else ""
+            lines.append(f"- `{name}`{suffix}")
+    modified_tests = payload.get("modified_tests") or []
+    if modified_tests:
+        lines.extend(["", "**Changed tests**", ""])
+        lines.extend(_capped_names(modified_tests))
+    removed_tests = payload.get("removed_tests") or []
+    if removed_tests:
+        lines.extend(["", "**Removed tests**", ""])
+        lines.extend(_capped_names(removed_tests))
     if downstream:
-        lines.extend(["", "**Impact closure (downstream)**", ""])
+        heading = (
+            "**Models read by the changed tests**"
+            if (modified_tests or removed_tests) and not modified
+            else "**Impact closure (downstream)**"
+        )
+        lines.extend(["", heading, ""])
         for name in sorted(downstream):
             lines.append(f"- `{name}`")
 
