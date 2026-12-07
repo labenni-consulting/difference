@@ -112,7 +112,7 @@ def _root_test_entries(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def _test_fingerprint(uid: str, node: dict[str, Any]) -> str:
-    """What makes a test count as edited: checksum, else its config/kwargs (unit tests: their data)."""
+    """What makes a test count as edited: checksum, else its unrendered config/kwargs (unit tests: their data)."""
     raw = node.get("checksum")
     # Nodes carry {"name", "checksum"}; dbt unit tests carry the checksum as a plain string.
     checksum = raw.get("checksum", "") if isinstance(raw, dict) else (raw or "")
@@ -120,9 +120,14 @@ def _test_fingerprint(uid: str, node: dict[str, Any]) -> str:
         if checksum:
             return checksum
         return _dump({k: node.get(k) for k in ("given", "expect", "overrides", "config")})
-    return _dump(
-        [checksum, node.get("config"), (node.get("test_metadata") or {}).get("kwargs")]
-    )
+    # Compare the config as written, not as rendered: a severity like
+    # "{{ 'warn' if target.name == 'ci' else 'error' }}" renders differently per
+    # target, so the rendered config differs between a baseline and a PR manifest
+    # parsed under different targets. dbt's own state:modified does the same.
+    config = node.get("unrendered_config")
+    if config is None:
+        config = node.get("config")
+    return _dump([checksum, config, (node.get("test_metadata") or {}).get("kwargs")])
 
 
 def test_entry_of(manifest: dict[str, Any], uid: str) -> dict[str, Any]:

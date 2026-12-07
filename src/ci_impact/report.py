@@ -83,6 +83,18 @@ def _markdown_incremental_gate_section(gate: dict | None) -> list[str]:
     return lines
 
 
+
+TEST_LIST_CAP = 50
+
+
+def _capped_names(names: list[str], cap: int = TEST_LIST_CAP) -> list[str]:
+    """Bullet list of test names, cut at ``cap`` so a large PR stays under GitHub's comment limit."""
+    lines = [f"- `{name}`" for name in names[:cap]]
+    if len(names) > cap:
+        lines.append(f"- … and {len(names) - cap} more")
+    return lines
+
+
 def _markdown_from_payload(payload: dict) -> str:
     cfg = load_config()
     marker = cfg.get("comment_marker", "### 📊 dbt slim-CI impact")
@@ -136,11 +148,11 @@ def _markdown_from_payload(payload: dict) -> str:
     modified_tests = payload.get("modified_tests") or []
     if modified_tests:
         lines.extend(["", "**Changed tests**", ""])
-        lines.extend(f"- `{name}`" for name in modified_tests)
+        lines.extend(_capped_names(modified_tests))
     removed_tests = payload.get("removed_tests") or []
     if removed_tests:
         lines.extend(["", "**Removed tests**", ""])
-        lines.extend(f"- `{name}`" for name in removed_tests)
+        lines.extend(_capped_names(removed_tests))
     if downstream:
         heading = (
             "**Models read by the changed tests**"

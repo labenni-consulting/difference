@@ -485,6 +485,36 @@ def test_generic_test_config_change_is_detected(tmp_path):
     assert p["impact_models"] == ["dim_fixture"]
 
 
+def test_generic_test_target_rendered_config_is_not_a_change(tmp_path):
+    """Same unrendered config, different rendered severity (per target): not edited."""
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+    raw = {"severity": "{{ 'warn' if target.name == 'ci' else 'error' }}"}
+
+    def edit(b, c):
+        b["nodes"][GENERIC_UID] = _generic_test(config={"severity": "error"}, unrendered_config=raw)
+        c["nodes"][GENERIC_UID] = _generic_test(config={"severity": "warn"}, unrendered_config=raw)
+
+    _edit_both(base, cur, edit)
+    assert _build_paths(base, cur) is None
+
+    _edit_both(
+        base, cur,
+        lambda b, c: c["nodes"][GENERIC_UID].__setitem__("unrendered_config", {"severity": "warn"}),
+    )
+    p = _build_paths(base, cur)
+    assert p is not None and p["modified_tests"] == ["unique_dim_fixture_id"]
+
+
+def test_changed_tests_list_is_capped_in_markdown():
+    from ci_impact import report as R
+
+    names = [f"t{i:03d}" for i in range(R.TEST_LIST_CAP + 7)]
+    lines = R._capped_names(names)
+    assert len(lines) == R.TEST_LIST_CAP + 1
+    assert lines[-1] == "- … and 7 more"
+    assert R._capped_names(["a"]) == ["- `a`"]
+
+
 def test_generic_test_kwargs_change_is_detected_but_unchanged_is_not(tmp_path):
     base, cur = _test_only_manifests(tmp_path, add_test=False)
 
