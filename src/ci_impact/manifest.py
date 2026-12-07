@@ -113,7 +113,9 @@ def _root_test_entries(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 def _test_fingerprint(uid: str, node: dict[str, Any]) -> str:
     """What makes a test count as edited: checksum, else its config/kwargs (unit tests: their data)."""
-    checksum = (node.get("checksum") or {}).get("checksum", "")
+    raw = node.get("checksum")
+    # Nodes carry {"name", "checksum"}; dbt unit tests carry the checksum as a plain string.
+    checksum = raw.get("checksum", "") if isinstance(raw, dict) else (raw or "")
     if uid.startswith("unit_test."):
         if checksum:
             return checksum

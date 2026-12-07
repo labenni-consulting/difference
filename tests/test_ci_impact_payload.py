@@ -539,6 +539,22 @@ def test_edited_unit_test_is_detected_and_unchanged_is_not(tmp_path):
     assert p is not None and p["modified_tests"] == ["test_fixture_rule"]
 
 
+def test_unit_test_with_string_checksum_is_compared(tmp_path):
+    """dbt writes a unit test's checksum as a plain string, not a dict."""
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+
+    def same(b, c):
+        b.setdefault("unit_tests", {})[UNIT_UID] = _unit_test(checksum="aaa")
+        c.setdefault("unit_tests", {})[UNIT_UID] = _unit_test(checksum="aaa")
+
+    _edit_both(base, cur, same)
+    assert _build_paths(base, cur) is None
+
+    _edit_both(base, cur, lambda b, c: c["unit_tests"][UNIT_UID].__setitem__("checksum", "bbb"))
+    p = _build_paths(base, cur)
+    assert p is not None and p["modified_tests"] == ["test_fixture_rule"]
+
+
 def test_removed_unit_test_is_listed(tmp_path):
     base, cur = _test_only_manifests(tmp_path, add_test=False)
     _edit_both(base, cur, lambda b, c: b.setdefault("unit_tests", {}).__setitem__(UNIT_UID, _unit_test()))
