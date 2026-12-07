@@ -180,12 +180,17 @@ def build_impact_payload(
         if not tagged:
             return None
         if modified:
-            closure_models = closure(current, tagged & modified or tagged, max_depth)
+            # Seed from tagged models of the model closure only: a tagged model in
+            # the view just because a changed test reads it must not fan out.
+            tagged_closure = tagged & closure_models
+            seed = (tagged_closure & modified) or tagged_closure
+            closure_models = closure(current, seed, max_depth) if seed else set()
             impact_models = closure_models | (under_tests & tagged)
         else:
             impact_models = tagged
 
-    # Modified + downstream closure only — no upstream parents in the impact view.
+    # Impact view: modified + downstream closure, plus the models read by changed
+    # tests; no upstream parents.
     dag_models = set(impact_models)
     prod_prefix = cfg.get("prod_schema_prefix", "dbt_prod")
     ci_prefix = cfg.get("ci_schema_prefix_template", "dbt_ci_{pr_number}").format(
@@ -269,7 +274,7 @@ def build_impact_payload(
     removed = removed_models(baseline, current)
     incremental_gate = build_incremental_full_refresh_gate(
         models_payload,
-        impact_models=impact_models,
+        impact_models=closure_models | modified,
         exposures=exposures,
     )
 

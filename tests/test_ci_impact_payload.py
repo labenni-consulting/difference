@@ -335,6 +335,41 @@ def test_pilot_only_test_only_pr_does_not_fan_out(tmp_path, monkeypatch):
     assert p["impact_models"] == ["dim_fixture"]
 
 
+def test_pilot_only_mixed_pr_test_read_tagged_model_does_not_fan_out(tmp_path, monkeypatch):
+    import ci_impact.payload as payload_mod
+
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+    other_uid = ""
+
+    def edit(b, c):
+        nonlocal other_uid
+        for m in (b, c):
+            _add_model(m, "exp_other_fixture", tags=["pr_impact_pilot"])
+        other_uid = "model.vantilburg_dwh.exp_other_fixture"
+        child_uid = _add_model(c, "child_fixture", parent=other_uid)
+        _add_model(b, "child_fixture", parent=other_uid)
+        c["nodes"][DIM_UID]["checksum"]["checksum"] = "edited"
+        c["nodes"][TEST_UID] = {
+            "name": "assert_other_ok", "resource_type": "test",
+            "package_name": "vantilburg_dwh",
+            "checksum": {"name": "sha256", "checksum": "t1"},
+            "depends_on": {"nodes": [other_uid]},
+        }
+        c["exposures"] = _pbi_exposure(child_uid)
+
+    _edit_both(base, cur, edit)
+    monkeypatch.setattr(
+        payload_mod, "load_config", lambda: {"pilot_only": True, "pilot_tag": "pr_impact_pilot"}
+    )
+    p = _build_paths(base, cur)
+    assert p is not None
+    assert "exp_other_fixture" in p["impact_models"]
+    assert "child_fixture" not in p["impact_models"]
+    assert p["exposures"] == []
+    # The gate follows data change only: a test-read consumer export is not listed.
+    assert "exp_other_fixture" not in p["incremental_full_refresh_gate"]["consumer_downstream"]
+
+
 def test_test_only_markdown_has_no_directly_modified_heading(tmp_path):
     from ci_impact.report import build_report
 
