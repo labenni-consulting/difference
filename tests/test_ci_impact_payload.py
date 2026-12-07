@@ -370,6 +370,32 @@ def test_pilot_only_mixed_pr_test_read_tagged_model_does_not_fan_out(tmp_path, m
     assert "exp_other_fixture" not in p["incremental_full_refresh_gate"]["consumer_downstream"]
 
 
+def test_pilot_only_seed_prefers_tagged_modified_models(tmp_path, monkeypatch):
+    """Pilot closure grows from the tagged *modified* models, not every tagged one in reach."""
+    import ci_impact.payload as payload_mod
+
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+
+    def edit(b, c):
+        for m in (b, c):
+            a_uid = _add_model(m, "pilot_a", tags=["pr_impact_pilot"])
+            b_uid = _add_model(m, "pilot_b", parent=a_uid, tags=["pr_impact_pilot"])
+            _add_model(m, "pilot_c", parent=b_uid)
+        c["nodes"]["model.vantilburg_dwh.pilot_a"]["checksum"]["checksum"] = "edited"
+
+    _edit_both(base, cur, edit)
+    monkeypatch.setattr(
+        payload_mod,
+        "load_config",
+        lambda: {"pilot_only": True, "pilot_tag": "pr_impact_pilot", "max_downstream_depth": 1},
+    )
+    p = _build_paths(base, cur)
+    assert p is not None
+    # Depth 1 from pilot_a reaches pilot_b; seeding from pilot_b too would add pilot_c.
+    assert {"pilot_a", "pilot_b"} <= set(p["impact_models"])
+    assert "pilot_c" not in p["impact_models"]
+
+
 def test_test_only_markdown_has_no_directly_modified_heading(tmp_path):
     from ci_impact.report import build_report
 
