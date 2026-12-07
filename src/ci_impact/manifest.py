@@ -86,6 +86,44 @@ def directly_modified(baseline: dict[str, Any], current: dict[str, Any]) -> set[
     }
 
 
+def directly_modified_tests(baseline: dict[str, Any], current: dict[str, Any]) -> set[str]:
+    """Root-package test nodes that are new or whose checksum changed (unique_ids).
+
+    Singular tests carry their file checksum, so an edit shows up here. Generic tests
+    carry an empty checksum in dbt, so only a new one (a new unique_id) shows up.
+    """
+    project = project_name(current)
+    prev = {
+        uid: (node.get("checksum") or {}).get("checksum", "")
+        for uid, node in baseline.get("nodes", {}).items()
+        if uid.startswith("test.")
+    }
+    out: set[str] = set()
+    for uid, node in current.get("nodes", {}).items():
+        if not uid.startswith("test."):
+            continue
+        if project and node.get("package_name") != project:
+            continue
+        checksum = (node.get("checksum") or {}).get("checksum", "")
+        if uid not in prev or prev[uid] != checksum:
+            out.add(uid)
+    return out
+
+
+def models_under_tests(manifest: dict[str, Any], test_uids: set[str]) -> set[str]:
+    """Root-package model names the given tests read from."""
+    name_by_uid = {uid: n.get("name") for uid, n in model_nodes(manifest).items()}
+    project_models = project_model_names(manifest)
+    out: set[str] = set()
+    nodes = manifest.get("nodes", {})
+    for uid in test_uids:
+        for dep in (nodes.get(uid) or {}).get("depends_on", {}).get("nodes", []):
+            name = name_by_uid.get(dep)
+            if name and name in project_models:
+                out.add(name)
+    return out
+
+
 def contract_or_column_changed(baseline: dict[str, Any], current: dict[str, Any]) -> set[str]:
     """Models whose YAML column contracts/types changed without a SQL checksum delta."""
     prev_by_uid = model_nodes(baseline)

@@ -132,8 +132,17 @@ def _markdown_from_payload(payload: dict) -> str:
     for name in payload.get("modified", []):
         suffix = CI_EXCLUDE_LIST_SUFFIX if name in ci_excluded else ""
         lines.append(f"- `{name}`{suffix}")
+    modified_tests = payload.get("modified_tests") or []
+    if modified_tests:
+        lines.extend(["", "**Changed tests**", ""])
+        lines.extend(f"- `{name}`" for name in modified_tests)
     if downstream:
-        lines.extend(["", "**Impact closure (downstream)**", ""])
+        heading = (
+            "**Models read by the changed tests**"
+            if modified_tests and not modified
+            else "**Impact closure (downstream)**"
+        )
+        lines.extend(["", heading, ""])
         for name in sorted(downstream):
             lines.append(f"- `{name}`")
 

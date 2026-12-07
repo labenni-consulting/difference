@@ -20,6 +20,7 @@ from .incremental_gate import build_incremental_full_refresh_gate
 
 from .manifest import (
     load_manifest, model_nodes, child_map, checksum_by_name, directly_modified,
+    directly_modified_tests, models_under_tests,
     closure, node_tags, node_consumers, unique_id_for_model,
     model_edges_in_dag, parent_models_in_dag, materialized_for_model, _node_by_name,
 )
@@ -159,10 +160,15 @@ def build_impact_payload(
     )
 
     modified = directly_modified(baseline, current)
-    if not modified:
-        return None
-
-    impact_models = closure(current, modified, max_depth)
+    modified_tests = directly_modified_tests(baseline, current)
+    if modified:
+        impact_models = closure(current, modified, max_depth)
+    else:
+        # A test-only PR changes no data: the impact view is the models the
+        # changed tests read, with their test results; no downstream closure.
+        impact_models = models_under_tests(current, modified_tests)
+        if not impact_models:
+            return None
 
     if pilot_only and not force:
         tagged = {m for m in impact_models if pilot_tag in node_tags(current, m)}
@@ -332,6 +338,10 @@ def build_impact_payload(
         "labels": payload_labels(),
         "risk": risk,
         "modified": modified_in_dag,
+        "modified_tests": sorted(
+            (current.get("nodes", {}).get(uid) or {}).get("name", uid)
+            for uid in modified_tests
+        ),
         "ci_excluded_modified": ci_excluded_modified,
         "impact_models": sorted(impact_models),
         "dag_models": sorted(dag_models),

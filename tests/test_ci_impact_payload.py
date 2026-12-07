@@ -119,3 +119,62 @@ def test_git_state_fallbacks_for_container_and_detached_ci(tmp_path, monkeypatch
     assert current_worktree(str(tmp_path)) == "slim-ci"
     assert current_branch(str(tmp_path)) == "feat/saleplanner-theme"
     assert current_commit_sha(str(tmp_path)) == "785509b06"
+
+
+def _test_only_manifests(tmp_path: Path, *, add_test: bool) -> tuple[Path, Path]:
+    """Baseline and a current manifest with identical models; optionally one new singular test."""
+    baseline = json.loads((FIX / "baseline.json").read_text())
+    current = json.loads(json.dumps(baseline))
+    if add_test:
+        uid = "test.vantilburg_dwh.assert_dim_fixture_reconciles"
+        current["nodes"][uid] = {
+            "name": "assert_dim_fixture_reconciles",
+            "resource_type": "test",
+            "package_name": "vantilburg_dwh",
+            "original_file_path": "tests/assert_dim_fixture_reconciles.sql",
+            "checksum": {"name": "sha256", "checksum": "abc"},
+            "depends_on": {"nodes": ["model.vantilburg_dwh.dim_fixture"]},
+        }
+        current.pop("child_map", None)
+    base_path = tmp_path / "baseline.json"
+    cur_path = tmp_path / "current.json"
+    base_path.write_text(json.dumps(baseline))
+    cur_path.write_text(json.dumps(current))
+    return base_path, cur_path
+
+
+def test_test_only_pr_gets_payload_for_models_under_changed_tests(tmp_path):
+    base, cur = _test_only_manifests(tmp_path, add_test=True)
+    p = L.build_impact_payload(
+        pr_number="999", baseline_manifest=base, current_manifest=cur, pg_dsn=None, force=False
+    )
+    assert p is not None
+    assert p["modified"] == []
+    assert p["modified_tests"] == ["assert_dim_fixture_reconciles"]
+    assert p["impact_models"] == ["dim_fixture"]
+    assert p["dag_models"] == ["dim_fixture"]
+
+
+def test_no_model_and_no_test_change_gives_no_payload(tmp_path):
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+    assert (
+        L.build_impact_payload(
+            pr_number="999", baseline_manifest=base, current_manifest=cur, pg_dsn=None, force=False
+        )
+        is None
+    )
+
+
+def test_test_only_markdown_names_changed_tests(tmp_path):
+    from ci_impact.report import build_report
+
+    base, cur = _test_only_manifests(tmp_path, add_test=True)
+    result = build_report(
+        pr_number="999", baseline_manifest=base, current_manifest=cur, pg_dsn=None, force=False
+    )
+    assert result is not None
+    md, _ = result
+    assert "**Changed tests**" in md
+    assert "`assert_dim_fixture_reconciles`" in md
+    assert "**Models read by the changed tests**" in md
+    assert "Impact closure (downstream)" not in md
