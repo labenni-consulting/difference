@@ -239,7 +239,9 @@ def _manifest_file(tmp_path: Path, *, model_meta: dict | None = None) -> Path:
     return path
 
 
-def _run_capturing_prompt(monkeypatch, cfg: dict, **kwargs) -> tuple[str, dict]:
+def _run_capturing_prompt(
+    monkeypatch, cfg: dict, payload: dict | None = None, **kwargs,
+) -> tuple[str, dict]:
     monkeypatch.delenv("CI_IMPACT_SKIP_AI", raising=False)
     monkeypatch.setattr(A, "load_config", lambda: cfg)
     prompts: list[str] = []
@@ -248,7 +250,7 @@ def _run_capturing_prompt(monkeypatch, cfg: dict, **kwargs) -> tuple[str, dict]:
         prompts.append(prompt)
         return {"models": []}
 
-    payload = _pii_payload()
+    payload = payload or _pii_payload()
     A.enrich_payload_with_ai(payload, runner=fake_runner, **kwargs)
     assert len(prompts) == 1
     return prompts[0], payload["datadiff"]["ai_summary"]
@@ -320,7 +322,20 @@ def test_sample_values_status_off_when_nothing_carries_values(monkeypatch, tmp_p
         monkeypatch, {"ai_send_sample_values": True},
         manifest_path=_manifest_file(tmp_path, model_meta={"pii": True}),
     )
-    assert meta["sample_values"] == "off: no model in manifest"
+    assert meta["sample_values"] == "off: nothing to send after PII masking"
+
+
+def test_sample_values_status_on_when_only_transitions_carry_values(monkeypatch, tmp_path: Path):
+    payload = _pii_payload()
+    model = payload["datadiff"]["models"][0]
+    model["rows"] = []
+    model["columns"] = [c for c in model["columns"] if c["name"] == "city_group"]
+    prompt, meta = _run_capturing_prompt(
+        monkeypatch, {"ai_send_sample_values": True}, payload=payload,
+        manifest_path=_manifest_file(tmp_path),
+    )
+    assert "Noord" in prompt and "sample_rows" not in prompt and '"mn"' not in prompt
+    assert meta["sample_values"] == "on (meta.pii masked)"
 
 
 def test_report_main_passes_manifest_to_enrichment(monkeypatch, tmp_path: Path):

@@ -628,7 +628,7 @@ def enrich_payload_with_ai(
         for m in targets
     ]
     if manifest is not None and not any(_carries_values(d) for d in distilled):
-        sample_values = "off: no model in manifest"
+        sample_values = "off: nothing to send after PII masking"
     call_fn: Callable[[str], dict[str, Any]] = runner or (
         lambda prompt: run_claude_batch(prompt, model=chosen_model, timeout_secs=timeout_secs)
     )
