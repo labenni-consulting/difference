@@ -178,3 +178,169 @@ def test_test_only_markdown_names_changed_tests(tmp_path):
     assert "`assert_dim_fixture_reconciles`" in md
     assert "**Models read by the changed tests**" in md
     assert "Impact closure (downstream)" not in md
+
+
+TEST_UID = "test.vantilburg_dwh.assert_dim_fixture_reconciles"
+DIM_UID = "model.vantilburg_dwh.dim_fixture"
+
+
+def _edit_both(base: Path, cur: Path, fn) -> None:
+    """Apply fn(baseline_dict, current_dict) and write both manifests back."""
+    b, c = json.loads(base.read_text()), json.loads(cur.read_text())
+    fn(b, c)
+    base.write_text(json.dumps(b))
+    cur.write_text(json.dumps(c))
+
+
+def _add_model(manifest: dict, name: str, parent: str | None = None, tags=()) -> str:
+    uid = f"model.vantilburg_dwh.{name}"
+    manifest["nodes"][uid] = {
+        "name": name,
+        "resource_type": "model",
+        "package_name": "vantilburg_dwh",
+        "checksum": {"name": "sha256", "checksum": f"{name}1"},
+        "depends_on": {"nodes": [parent] if parent else []},
+        "tags": list(tags),
+    }
+    manifest.setdefault("child_map", {}).setdefault(uid, [])
+    if parent:
+        manifest["child_map"].setdefault(parent, []).append(uid)
+    return uid
+
+
+def _build_paths(base: Path, cur: Path, **kw):
+    return L.build_impact_payload(
+        pr_number="999", baseline_manifest=base, current_manifest=cur, pg_dsn=None,
+        force=False, **kw,
+    )
+
+
+def _pbi_exposure(model_uid: str) -> dict:
+    return {
+        "exposure.vantilburg_dwh.pbi_fixture": {
+            "name": "pbi_fixture", "type": "dashboard", "label": "PBI Fixture",
+            "url": "https://example/pbi", "maturity": None,
+            "depends_on": {"nodes": [model_uid]},
+        }
+    }
+
+
+def test_edited_singular_test_is_detected(tmp_path):
+    base, cur = _test_only_manifests(tmp_path, add_test=True)
+
+    def edit(b, c):
+        b["nodes"][TEST_UID] = json.loads(json.dumps(c["nodes"][TEST_UID]))
+        c["nodes"][TEST_UID]["checksum"]["checksum"] = "changed"
+
+    _edit_both(base, cur, edit)
+    p = _build_paths(base, cur)
+    assert p is not None
+    assert p["modified_tests"] == ["assert_dim_fixture_reconciles"]
+
+
+def test_unchanged_test_is_not_a_changed_test(tmp_path):
+    base, cur = _test_only_manifests(tmp_path, add_test=True)
+    _edit_both(
+        base, cur, lambda b, c: b["nodes"].__setitem__(TEST_UID, json.loads(json.dumps(c["nodes"][TEST_UID])))
+    )
+    assert _build_paths(base, cur) is None
+
+
+def test_test_from_dependency_package_is_ignored(tmp_path):
+    base, cur = _test_only_manifests(tmp_path, add_test=True)
+
+    def edit(b, c):
+        c["nodes"][TEST_UID]["package_name"] = "elementary"
+
+    _edit_both(base, cur, edit)
+    assert _build_paths(base, cur) is None
+
+
+def test_models_under_tests_ignores_dependency_package_models():
+    from ci_impact.manifest import models_under_tests
+
+    manifest = {
+        "metadata": {"project_name": "vantilburg_dwh"},
+        "nodes": {
+            "model.vantilburg_dwh.mine": {
+                "name": "mine", "resource_type": "model", "package_name": "vantilburg_dwh",
+            },
+            "model.elementary.theirs": {
+                "name": "theirs", "resource_type": "model", "package_name": "elementary",
+            },
+            "test.vantilburg_dwh.t": {
+                "name": "t", "resource_type": "test", "package_name": "vantilburg_dwh",
+                "depends_on": {"nodes": ["model.vantilburg_dwh.mine", "model.elementary.theirs"]},
+            },
+        },
+    }
+    assert models_under_tests(manifest, {"test.vantilburg_dwh.t"}) == {"mine"}
+
+
+def test_mixed_pr_counts_changed_test_on_model_outside_closure(tmp_path):
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+    other_uid = ""
+
+    def edit(b, c):
+        nonlocal other_uid
+        _add_model(b, "other_fixture")
+        other_uid = _add_model(c, "other_fixture")
+        c["nodes"][DIM_UID]["checksum"]["checksum"] = "edited"
+        c["nodes"][TEST_UID] = {
+            "name": "assert_other_ok", "resource_type": "test",
+            "package_name": "vantilburg_dwh",
+            "checksum": {"name": "sha256", "checksum": "t1"},
+            "depends_on": {"nodes": [other_uid]},
+        }
+        c["exposures"] = _pbi_exposure(other_uid)
+
+    _edit_both(base, cur, edit)
+    rr = tmp_path / "run_results.json"
+    rr.write_text(json.dumps({"results": [
+        {"unique_id": TEST_UID, "status": "fail", "failures": 3, "message": "boom"}
+    ]}))
+    p = _build_paths(base, cur, run_results_path=rr)
+    assert p is not None
+    assert p["modified"] == ["dim_fixture"]
+    assert "other_fixture" in p["impact_models"]
+    assert p["tests"]["failed"] == 1
+    assert p["exposures"] == []
+
+
+def test_test_only_pr_has_no_exposure_risk(tmp_path):
+    base, cur = _test_only_manifests(tmp_path, add_test=True)
+    _edit_both(base, cur, lambda b, c: c.__setitem__("exposures", _pbi_exposure(DIM_UID)))
+    p = _build_paths(base, cur)
+    assert p is not None
+    assert p["exposures"] == []
+    assert p["risk"]["level"] == "low"
+
+
+def test_pilot_only_test_only_pr_does_not_fan_out(tmp_path, monkeypatch):
+    import ci_impact.payload as payload_mod
+
+    base, cur = _test_only_manifests(tmp_path, add_test=True)
+
+    def edit(b, c):
+        for m in (b, c):
+            m["nodes"][DIM_UID]["tags"] = ["pr_impact_pilot"]
+            _add_model(m, "child_fixture", parent=DIM_UID)
+
+    _edit_both(base, cur, edit)
+    monkeypatch.setattr(
+        payload_mod, "load_config", lambda: {"pilot_only": True, "pilot_tag": "pr_impact_pilot"}
+    )
+    p = _build_paths(base, cur)
+    assert p is not None
+    assert p["impact_models"] == ["dim_fixture"]
+
+
+def test_test_only_markdown_has_no_directly_modified_heading(tmp_path):
+    from ci_impact.report import build_report
+
+    base, cur = _test_only_manifests(tmp_path, add_test=True)
+    result = build_report(
+        pr_number="999", baseline_manifest=base, current_manifest=cur, pg_dsn=None, force=False
+    )
+    assert result is not None
+    assert "Directly modified" not in result[0]

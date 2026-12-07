@@ -128,10 +128,11 @@ def _markdown_from_payload(payload: dict) -> str:
     dag_block = render_pr_comment_dag(payload)
     if dag_block:
         lines.extend([dag_block.rstrip(), ""])
-    lines.extend(["**Directly modified**", ""])
-    for name in payload.get("modified", []):
-        suffix = CI_EXCLUDE_LIST_SUFFIX if name in ci_excluded else ""
-        lines.append(f"- `{name}`{suffix}")
+    if payload.get("modified"):
+        lines.extend(["**Directly modified**", ""])
+        for name in payload["modified"]:
+            suffix = CI_EXCLUDE_LIST_SUFFIX if name in ci_excluded else ""
+            lines.append(f"- `{name}`{suffix}")
     modified_tests = payload.get("modified_tests") or []
     if modified_tests:
         lines.extend(["", "**Changed tests**", ""])

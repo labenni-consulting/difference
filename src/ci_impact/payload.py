@@ -161,12 +161,17 @@ def build_impact_payload(
 
     modified = directly_modified(baseline, current)
     modified_tests = directly_modified_tests(baseline, current)
+    # Exposures follow the model closure of the edited models only; models that
+    # are in the impact view just because a changed test reads them add none.
+    closure_models: set[str] = set()
+    under_tests = models_under_tests(current, modified_tests)
     if modified:
-        impact_models = closure(current, modified, max_depth)
+        closure_models = closure(current, modified, max_depth)
+        impact_models = closure_models | under_tests
     else:
         # A test-only PR changes no data: the impact view is the models the
         # changed tests read, with their test results; no downstream closure.
-        impact_models = models_under_tests(current, modified_tests)
+        impact_models = under_tests
         if not impact_models:
             return None
 
@@ -174,7 +179,11 @@ def build_impact_payload(
         tagged = {m for m in impact_models if pilot_tag in node_tags(current, m)}
         if not tagged:
             return None
-        impact_models = closure(current, tagged & modified or tagged, max_depth)
+        if modified:
+            closure_models = closure(current, tagged & modified or tagged, max_depth)
+            impact_models = closure_models | (under_tests & tagged)
+        else:
+            impact_models = tagged
 
     # Modified + downstream closure only — no upstream parents in the impact view.
     dag_models = set(impact_models)
@@ -256,7 +265,7 @@ def build_impact_payload(
         )
 
     tests_payload = tests_for_closure(current, impact_models | modified, run_results)
-    exposures = exposures_impact(current, modified | impact_models)
+    exposures = exposures_impact(current, modified | closure_models)
     removed = removed_models(baseline, current)
     incremental_gate = build_incremental_full_refresh_gate(
         models_payload,
