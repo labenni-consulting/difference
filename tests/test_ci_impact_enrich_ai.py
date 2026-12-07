@@ -193,6 +193,16 @@ def _pii_payload() -> dict:
                                         "ci": {"kind": "text", "n": 10, "distinct": 9, "nulls": 0}},
                         },
                         {
+                            "name": "amt_total", "status": "changed", "changed_rows": 2,
+                            "profile": {"prod": {"kind": "number", "n": 1, "nulls": 0, "sm": 111.5, "av": 111.5, "mn": 111.5, "mx": 111.5},
+                                        "ci": {"kind": "number", "n": 1, "nulls": 0, "sm": 222.5, "av": 222.5, "mn": 222.5, "mx": 222.5}},
+                        },
+                        {
+                            "name": "birth_year", "status": "changed", "changed_rows": 2,
+                            "profile": {"prod": {"kind": "number", "n": 1, "nulls": 0, "sm": 1987.0, "av": 1987.0, "mn": 1987.0, "mx": 1987.0},
+                                        "ci": {"kind": "number", "n": 1, "nulls": 0, "sm": 1988.0, "av": 1988.0, "mn": 1988.0, "mx": 1988.0}},
+                        },
+                        {
                             "name": "city_group", "status": "changed", "changed_rows": 2,
                             "transitions": [{"old": "Noord", "new": "Zuid", "rows": 2}],
                         },
@@ -220,6 +230,8 @@ def _manifest_file(tmp_path: Path, *, model_meta: dict | None = None) -> Path:
             "customer_no": {"name": "customer_no", "meta": {"pii": True}},
             "Email": {"name": "Email", "config": {"meta": {"pii": True}}},
             "city_group": {"name": "city_group", "meta": {}},
+            "amt_total": {"name": "amt_total", "meta": {}},
+            "birth_year": {"name": "birth_year", "meta": {"pii": True}},
         },
     }
     path = tmp_path / "manifest.json"
@@ -248,6 +260,12 @@ def test_default_sends_no_row_values(monkeypatch, tmp_path: Path):
         assert value not in prompt
     assert "sample_rows" not in prompt
     assert '"transition_rows": [2]' in prompt  # counts survive
+    for value in ("111.5", "222.5", "1987.0", "1988.0"):
+        assert value not in prompt
+    for key in ('"mn"', '"mx"', '"sm"', '"av"'):
+        assert key not in prompt
+    assert '"distinct": 9' in prompt and '"n": 1' in prompt  # profile counts survive
+    assert meta["sample_values"] == "off"
     assert "city_group" in prompt and "email" in prompt  # column names survive
 
 
@@ -263,6 +281,9 @@ def test_sample_values_opt_in_masks_pii_columns_and_key(monkeypatch, tmp_path: P
     assert sample["key"] == A.PII_MASK
     assert sample["cells"]["email"] == A.PII_MASK
     assert meta["sample_values"].startswith("on")
+    assert "111.5" in prompt and "222.5" in prompt  # non-PII numeric profile goes along
+    assert '"mn"' in prompt
+    assert "1987.0" not in prompt and "1988.0" not in prompt  # PII numeric profile stripped
 
 
 def test_sample_values_opt_in_without_manifest_sends_nothing(monkeypatch, tmp_path: Path):
@@ -282,3 +303,38 @@ def test_sample_values_opt_in_skips_model_marked_pii(monkeypatch, tmp_path: Path
     for value in ("jan@example.nl", "C-00042", "Noord", "Zuid"):
         assert value not in prompt
     assert "sample_rows" not in prompt
+
+
+def test_manifest_without_nodes_fails_closed(monkeypatch, tmp_path: Path):
+    path = tmp_path / "manifest.json"
+    path.write_text("{}")
+    prompt, meta = _run_capturing_prompt(
+        monkeypatch, {"ai_send_sample_values": True}, manifest_path=path,
+    )
+    assert "Noord" not in prompt and "111.5" not in prompt
+    assert meta["sample_values"].startswith("off: no readable manifest")
+
+
+def test_sample_values_status_off_when_nothing_carries_values(monkeypatch, tmp_path: Path):
+    _, meta = _run_capturing_prompt(
+        monkeypatch, {"ai_send_sample_values": True},
+        manifest_path=_manifest_file(tmp_path, model_meta={"pii": True}),
+    )
+    assert meta["sample_values"] == "off: no model in manifest"
+
+
+def test_report_main_passes_manifest_to_enrichment(monkeypatch, tmp_path: Path):
+    from ci_impact import report as R
+
+    manifest = tmp_path / "m.json"
+    payload = {"datadiff": {"enabled": True}}
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("CI_IMPACT_SKIP_AI", raising=False)
+    monkeypatch.setattr(R, "build_report", lambda **kw: ("# md", payload))
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        A, "enrich_payload_with_ai", lambda p, **kw: calls.append(kw) or {},
+    )
+    monkeypatch.setattr("sys.argv", ["report", "--pr", "1", "--manifest", str(manifest)])
+    R.main()
+    assert calls == [{"manifest_path": manifest}]

@@ -7,9 +7,9 @@ Fail-soft by design: missing CLI, expired auth, or timeouts leave the rest of th
 impact report intact and record the skip reason under ``datadiff["ai_summary"]``.
 
 Row values from prod stay out of the prompt by default: the model sees column names,
-row counts and column profiles (counts, nulls, sums), never sample rows or the old/new
-values of a change. Set ``ai_send_sample_values: true`` in ``pr_impact_config.yml`` to
-send sample rows and value transitions; columns marked ``meta.pii`` in the dbt manifest
+row counts and column profiles (counts, nulls, distinct), never sample rows, sums,
+minimums, maximums or the old/new values of a change. Set ``ai_send_sample_values: true`` in ``pr_impact_config.yml`` to
+send sample rows, value transitions and profile sums/ranges; columns marked ``meta.pii`` in the dbt manifest
 are then masked, and without a readable manifest no values are sent at all.
 """
 from __future__ import annotations
@@ -103,7 +103,7 @@ Regels voor je antwoord:
 4. `columns` (uitleg per gewijzigde, nieuwe of verwijderde kolom):
    - Lever voor **elke** kolom in `hot_columns` van het model precies één item met exact dezelfde `name`.
    - `explanation`: precies 1 bondige zin (max. ~25 woorden) die verklaart waarom deze kolom verandert en wat de waardeverschuiving (`transitions` / `profile` / `code`, voor zover aanwezig) inhoudelijk betekent.
-   - Ontbreken `transitions` of `sample_rows`, of staat er `<pii>`, verzin dan geen waarden: verklaar op basis van aantallen, `profile`, `code` en `sql_diff`.
+   - Ontbreken `transitions` of `sample_rows`, of staat er `<pii>`, verzin dan geen waarden: verklaar op basis van aantallen, `profile` (standaard alleen aantallen, nulls en distinct; som, gemiddelde en bereik alleen voor zover aanwezig), `code` en `sql_diff`.
    - Als `hot_columns` leeg is, geef `"columns": []`.
 5. `columns_summary` (1 tot 2 bondige zinnen voor de sectie **Columns**):
    - Leg uit wat er op kolomniveau gebeurt: welke kolommen zijn toegevoegd/verwijderd/gewijzigd, óf dat alle inhoudelijke kolommen gelijk blijven op het koppelveld (`key`) en welke kolommen eventueel worden genegeerd (`ignored_columns`).
@@ -204,11 +204,16 @@ def _pick_sample_rows(
     return picked
 
 
+# Profile keys that carry real prod values (min, max, sum, average); with one row they are that row.
+_PROFILE_VALUE_KEYS = ("mn", "mx", "sm", "av")
+
+
 def _distill_hot_column(c: dict[str, Any], *, send_values: bool, pii: set[str] | None) -> dict[str, Any]:
     """Build a compact digest for one changed/added/removed column.
 
-    Old/new values only go along when ``send_values`` is set and the column is not PII;
-    otherwise only the row count per transition is kept.
+    Old/new values and the value-bearing profile keys (min, max, sum, average) only go
+    along when ``send_values`` is set and the column is not PII; otherwise only the row
+    count per transition and the profile counts (n, nulls, distinct) are kept.
     """
     tp, tc = c.get("type_prod"), c.get("type_ci")
     col_type = f"{tp} -> {tc}" if tp and tc and tp != tc else (tc or tp)
@@ -231,8 +236,8 @@ def _distill_hot_column(c: dict[str, Any], *, send_values: bool, pii: set[str] |
         else:
             entry["transition_rows"] = [t.get("rows") for t in top]
     prof = _compact_profile(c.get("profile"))
-    if prof and _is_pii(c["name"], pii):
-        prof = {side: {k: v for k, v in (p or {}).items() if k not in ("mn", "mx")} or None
+    if prof and not (send_values and not _is_pii(c["name"], pii)):
+        prof = {side: {k: v for k, v in (p or {}).items() if k not in _PROFILE_VALUE_KEYS} or None
                 for side, p in prof.items()}
     if prof:
         entry["profile"] = prof
@@ -531,6 +536,19 @@ def _ai_skip_reason(
     return None
 
 
+def _carries_values(d: dict[str, Any]) -> bool:
+    """True when a distilled model holds sample rows, transitions or value profile keys."""
+    if d.get("sample_rows"):
+        return True
+    for h in d.get("hot_columns") or []:
+        if h.get("transitions"):
+            return True
+        for side in (h.get("profile") or {}).values():
+            if any(k in (side or {}) for k in _PROFILE_VALUE_KEYS):
+                return True
+    return False
+
+
 def _sample_values_manifest(
     cfg: dict[str, Any], manifest_path: Path | None,
 ) -> tuple[dict[str, Any] | None, str]:
@@ -546,7 +564,7 @@ def _sample_values_manifest(
         manifest = json.loads(path.read_text())
     except (OSError, ValueError) as exc:
         return None, f"off: no readable manifest for PII masking ({exc.__class__.__name__})"
-    if not isinstance(manifest, dict):
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("nodes"), dict):
         return None, "off: no readable manifest for PII masking"
     return manifest, "on (meta.pii masked)"
 
@@ -609,6 +627,8 @@ def enrich_payload_with_ai(
         )
         for m in targets
     ]
+    if manifest is not None and not any(_carries_values(d) for d in distilled):
+        sample_values = "off: no model in manifest"
     call_fn: Callable[[str], dict[str, Any]] = runner or (
         lambda prompt: run_claude_batch(prompt, model=chosen_model, timeout_secs=timeout_secs)
     )
