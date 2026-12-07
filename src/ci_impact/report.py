@@ -459,7 +459,7 @@ def main() -> int:
         try:
             from .enrich_ai import enrich_payload_with_ai
 
-            enrich_payload_with_ai(payload)
+            enrich_payload_with_ai(payload, manifest_path=args.manifest)
         except Exception as exc:  # noqa: BLE001 — fail-soft
             print(f"WARNING: AI summary enrichment skipped: {exc}", file=sys.stderr)
 
