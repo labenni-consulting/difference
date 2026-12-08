@@ -298,6 +298,8 @@ def build_demo_payload() -> dict:
 
     payload["test_diffs"] = _demo_test_diffs(run, exists)
     payload["modified_tests"] = [DEMO_TEST]
+    payload["removed_tests"] = ["assert_old_stock_total"]
+    payload["removed_models"] = [{"name": "fct_stock_legacy", "former_children": ["rpt_stock_legacy"]}]
     payload["pr_url"] = ""
     payload["primary_lineage_url"] = payload["lineage_subgraph_url"] = "about:blank"
     return payload

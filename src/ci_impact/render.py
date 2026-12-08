@@ -122,7 +122,7 @@ def render_page(payload: dict) -> str:
       </div>
       <div class="card" id="removed-card" hidden>
         <h2>Removed models</h2>
-        <p class="section-lead">Models deleted in this PR and the children that depended on them.</p>
+        <p class="section-lead">Models deleted or switched off in this PR and the children that depended on them.</p>
         <div id="removed-root"></div>
       </div>
       <details class="ddsec" id="what-changed-card">

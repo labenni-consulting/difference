@@ -95,6 +95,20 @@ def test_rewrite_places_models_and_sources(conn):
     assert "ci_db:model.p.fct_stock" in used
 
 
+def test_prod_side_never_reads_a_ci_schema_for_a_model_prod_lacks():
+    # The CI schema also exists on prod Postgres; a model the PR adds must not be placed there as "prod".
+    new = {"nodes": {"model.p.fct_new": {"relation_name": '"ci"."dbt_ci_9_marts"."fct_new"'},
+                     "model.p.fct_old": {"relation_name": '"ci"."dbt_ci_9_marts"."fct_old"'}},
+           "sources": {"source.p.x.src": {"relation_name": '"d"."xprt"."src"'}}}
+    prod = {"nodes": {"model.p.fct_old": {"relation_name": '"d"."dbt_prod_marts"."fct_old"'}},
+            "sources": new["sources"]}
+    placer = testdiff.Placer(exists=lambda cat, schema, table: True, current=new, prod_baseline=prod,
+                             ci_catalog=None, prod_catalogs=["prod_pg"])
+    assert placer.prod("model.p.fct_new", ("dbt_ci_9_marts", "fct_new")) is None
+    assert placer.prod("model.p.fct_old", ("dbt_ci_9_marts", "fct_old")) == ("prod_pg", "dbt_prod_marts", "fct_old")
+    assert placer.prod("source.p.x.src", ("xprt", "src")) == ("prod_pg", "xprt", "src")
+
+
 def test_ci_vs_prod_and_old_vs_new(conn):
     tm, cur, prod = _manifests(PER_KEY, TOTAL)
     t = _build(conn, tm, cur, prod)["tests"][0]

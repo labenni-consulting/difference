@@ -205,7 +205,6 @@ def _models_read_in_baseline(baseline: dict[str, Any], test_uid: str) -> set[str
 
 def _removal_opens_page(
     baseline: dict[str, Any],
-    current: dict[str, Any],
     removed: list[dict[str, Any]],
     gone_tests: set[str],
     pilot_tag: str,
@@ -276,7 +275,7 @@ def build_impact_payload(
     if pilot_only and not force:
         tagged = {m for m in impact_models if pilot_tag in node_tags(current, m)}
         if not tagged and not _removal_opens_page(
-            baseline, current, removed, gone_tests, pilot_tag
+            baseline, removed, gone_tests, pilot_tag
         ):
             return None
         if modified:

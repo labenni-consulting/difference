@@ -104,10 +104,10 @@
           (state.column ? '<button type="button" class="ddchip on" id="dd-clear-col">' + esc(state.column) + (state.trans ? ' ' + esc(state.trans.label) : '') + ' ✕</button>' : '') + '</div>';
         if (!all.length) return h + '<p class="muted">No sample rows.</p>';
         h += '<div class="dd-scroll rows"><table class="ddrows" data-testid="diff-rows"><thead><tr><th>' + esc(m.key || 'key') + '</th>' +
-          cols.map(c => '<th><code>' + esc(c) + '</code></th>').join('') +
+          cols.map(c => '<th><code>' + esc(c) + '</code>' + (colStatus[c] === 'added' ? ' <span class="chip new">new column</span>' : colStatus[c] === 'removed' ? ' <span class="chip red">dropped</span>' : '') + '</th>').join('') +
           schemaCols.map(c => '<th class="ddschemacol"><code>' + esc(c) + '</code> <span class="chip ' + (colStatus[c] === 'removed' ? 'red">dropped' : 'new">new column') + '</span></th>').join('') + sameCols.map(c => '<th class="ddsamecol"><code>' + esc(c) + '</code></th>').join('') + (withOther ? '<th>other columns</th>' : '') + '</tr></thead><tbody>';
         h += vis.map(r => renderRowTr(r, cols, sameCols, withOther, schemaCols)).join('');
-        if (!vis.length) h += '<tr><td colspan="' + (cols.length + schemaCols.length + sameCols.length + 2) + '" class="muted">No rows match.</td></tr>';
+        if (!vis.length) h += '<tr><td colspan="' + (cols.length + schemaCols.length + sameCols.length + 1 + (withOther ? 1 : 0)) + '" class="muted">No rows match.</td></tr>';
         h += '</tbody></table></div>';
         const total = (m.rows_changed || 0) + (m.rows_added || 0) + (m.rows_removed || 0);
         if (total > all.length) h += '<p class="muted ddnote">First ' + fmt(all.length) + ' of ' + fmt(total) + ' differing rows, by key.</p>';

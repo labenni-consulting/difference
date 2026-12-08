@@ -917,6 +917,7 @@ def test_overview_link_opens_the_right_page_when_two_tests_share_a_name():
         tests.append(t)
     payload["test_diffs"]["tests"] = tests
     payload["modified_tests"] = ["same", "same"]
+    payload["removed_tests"] = []
     srv, url = demo.serve(render_page(payload))
     try:
         with pw.sync_playwright() as p:
@@ -1036,3 +1037,50 @@ def test_pr_that_only_deletes_tests_still_lists_them():
         b.close()
         p.stop()
         srv.shutdown()
+
+
+def test_added_column_with_row_values_keeps_its_new_column_label():
+    payload = demo.build_demo_payload()
+    m = [x for x in payload["datadiff"]["models"] if x["model"] == "dim_item"][0]
+    m["rows_changed"] = m["rows_removed"] = 0
+    m["rows_added"] = 1
+    m["columns"] = [
+        {"name": "item_no", "status": "key", "changed_rows": 0, "pct_same": 100.0},
+        {"name": "buyer_group", "status": "added", "changed_rows": None},
+    ]
+    m["rows"] = [{"key": "ACST", "kind": "added", "cells": {"buyer_group": {"old": None, "new": "BUYER"}}}]
+    srv, p, b, pg, url, errors = _removals_page(payload)
+    try:
+        pg.goto(f"{url}/ci/diff?pr=demo#dim_item")
+        assert "new column" in pg.locator("[data-testid=diff-rows] thead th", has_text="buyer_group").inner_text()
+        # Empty-state row spans exactly the table: key + one column in "modified" view.
+        pg.fill("#dd-search", "zzz-no-match")
+        td = pg.locator("[data-testid=diff-rows] tbody td.muted")
+        assert int(td.get_attribute("colspan")) == pg.locator("[data-testid=diff-rows] thead th").count()
+        assert not errors
+    finally:
+        b.close()
+        p.stop()
+        srv.shutdown()
+
+
+def test_pr_with_only_removals_does_not_claim_the_report_has_no_models():
+    payload = demo.build_demo_payload()
+    payload.update(modified=[], impact_models=[], dag_models=[], modified_tests=[], test_diffs=None)
+    payload["datadiff"]["models"] = []
+    payload["removed_models"] = [{"name": "fct_old", "former_children": []}]
+    srv, p, b, pg, url, errors = _removals_page(payload)
+    try:
+        pg.goto(f"{url}/ci/overview?pr=demo")
+        txt = pg.locator("#overview-results").inner_text()
+        assert "No models changed or compared" in txt and "No models in this report" not in txt
+        assert not errors
+    finally:
+        b.close()
+        p.stop()
+        srv.shutdown()
+
+
+def test_demo_payload_carries_removals_next_to_the_test_diff():
+    payload = demo.build_demo_payload()
+    assert payload["removed_models"] and payload["removed_tests"] and payload["test_diffs"]["tests"]

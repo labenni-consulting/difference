@@ -110,6 +110,8 @@ class Exposure(TypedDict, total=False):
 class RemovedModel(TypedDict, total=False):
     name: str
     former_children: list[str]
+    was_disabled: bool
+    now_disabled: bool
 
 
 class UntestedColumns(TypedDict, total=False):
@@ -149,3 +151,4 @@ class ImpactPayload(TypedDict, total=False):
     pilot_only: bool
     incremental_full_refresh_gate: dict[str, Any]
     test_diffs: dict[str, Any] | None
+    datadiff: dict[str, Any] | None

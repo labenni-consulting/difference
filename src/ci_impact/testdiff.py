@@ -126,7 +126,10 @@ class Placer:
         self.prod_catalogs = prod_catalogs
 
     def prod(self, uid: str, seen: tuple[str, str]) -> Rel | None:
-        for st in [self.prod_rel.get(uid), seen]:
+        # `seen` comes from the CI compilation: only trust it for what prod also has (baseline models, sources),
+        # or a CI schema that happens to exist on prod would be read as the prod table of a new model.
+        known = uid in self.prod_rel or uid.startswith("source.")
+        for st in [self.prod_rel.get(uid), seen if known else None]:
             if not st:
                 continue
             for cat in self.prod_catalogs:
@@ -318,7 +321,7 @@ def diff_test(
         elif existed_on_base:
             out["old_note"] = "the test exists on the base branch, but its base-branch version could not be compiled"
         else:
-            out["old_note"] = "new test — no version on the base branch"
+            out["old_note"] = "new test (no running version on the base branch)"
     elif not old_sql:
         out["old_note"] = "the base-branch version was not compiled"
     else:
