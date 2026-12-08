@@ -489,7 +489,8 @@ def test_deleted_test_gets_payload_and_markdown(tmp_path):
     assert "**Models read by the changed tests**" in md
 
 
-def test_deleted_test_on_deleted_model_gives_no_payload(tmp_path):
+def test_deleted_test_on_deleted_model_still_gets_a_page(tmp_path):
+    """No model is left to show, but the page still lists what the PR deletes."""
     base, cur = _test_only_manifests(tmp_path, add_test=True)
 
     def edit(b, c):
@@ -497,7 +498,10 @@ def test_deleted_test_on_deleted_model_gives_no_payload(tmp_path):
         b["nodes"][TEST_UID]["depends_on"] = {"nodes": ["model.vantilburg_dwh.gone"]}
 
     _edit_both(base, cur, edit)
-    assert _build_paths(base, cur) is None
+    p = _build_paths(base, cur)
+    assert p is not None
+    assert p["removed_tests"] == ["assert_dim_fixture_reconciles"]
+    assert p["impact_models"] == []
 
 
 def test_generic_test_config_change_is_detected(tmp_path):
@@ -744,3 +748,74 @@ def test_test_diffs_gets_non_empty_modified_models_and_base_tests(tmp_path, monk
     )
     assert seen["modified_models"] == {DIM_UID}
     assert seen["base_test_uids"] == {old_test}
+
+
+def _disabled(manifest: dict, uid: str, node: dict) -> None:
+    """dbt keeps an ``enabled=false`` node under ``disabled``, as a list, not under ``nodes``."""
+    manifest.setdefault("disabled", {})[uid] = [node]
+
+
+def test_deleted_model_that_was_already_switched_off_is_listed(tmp_path):
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+    off_uid = "model.vantilburg_dwh.fct_off"
+    reader_uid = "model.vantilburg_dwh.int_off_reader"
+
+    def edit(b, c):
+        _disabled(b, off_uid, {"name": "fct_off", "resource_type": "model", "package_name": "vantilburg_dwh", "refs": []})
+        _disabled(b, reader_uid, {
+            "name": "int_off_reader", "resource_type": "model", "package_name": "vantilburg_dwh",
+            "refs": [{"name": "fct_off", "package": None, "version": None}],
+        })
+        # Still switched off in the PR: not deleted, so not listed.
+        _disabled(b, "model.vantilburg_dwh.still_off", {"name": "still_off", "resource_type": "model", "package_name": "vantilburg_dwh"})
+        _disabled(c, "model.vantilburg_dwh.still_off", {"name": "still_off", "resource_type": "model", "package_name": "vantilburg_dwh"})
+        # A switched-off model from an installed package is not the PR's.
+        _disabled(b, "model.elementary.pkg_off", {"name": "pkg_off", "resource_type": "model", "package_name": "elementary"})
+
+    _edit_both(base, cur, edit)
+    p = _build_paths(base, cur)
+    assert p is not None
+    by = {r["name"]: r for r in p["removed_models"]}
+    assert set(by) == {"fct_off", "int_off_reader"}
+    assert by["fct_off"] == {"name": "fct_off", "former_children": ["int_off_reader"], "was_disabled": True}
+    # Nothing built them, so they do not raise the risk on their own.
+    assert "Removed model(s) that were already switched off: fct_off, int_off_reader" in p["risk"]["reasons"]
+    assert not any(r.startswith("Removed model(s): ") for r in p["risk"]["reasons"])
+    from ci_impact.report import build_report
+
+    md, _ = build_report(
+        pr_number="999", baseline_manifest=base, current_manifest=cur, pg_dsn=None, force=False
+    )
+    assert "**Removed models**" in md
+    assert "- `fct_off` (was already switched off)" in md
+
+
+def test_model_switched_off_by_the_pr_is_flagged(tmp_path):
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+
+    def edit(b, c):
+        node = c["nodes"].pop(DIM_UID)
+        _disabled(c, DIM_UID, node)
+        c.pop("child_map", None)
+
+    _edit_both(base, cur, edit)
+    p = _build_paths(base, cur)
+    assert p is not None
+    dim = next(r for r in p["removed_models"] if r["name"] == "dim_fixture")
+    assert dim.get("now_disabled") is True and not dim.get("was_disabled")
+
+
+def test_deleted_test_that_was_already_switched_off_is_listed(tmp_path):
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+    gone = "test.vantilburg_dwh.relationships_fct_off_x"
+    kept = "test.vantilburg_dwh.still_off_test"
+
+    def edit(b, c):
+        _disabled(b, gone, {"name": "relationships_fct_off_x", "resource_type": "test", "package_name": "vantilburg_dwh"})
+        _disabled(b, kept, {"name": "still_off_test", "resource_type": "test", "package_name": "vantilburg_dwh"})
+        _disabled(c, kept, {"name": "still_off_test", "resource_type": "test", "package_name": "vantilburg_dwh"})
+
+    _edit_both(base, cur, edit)
+    p = _build_paths(base, cur)
+    assert p is not None
+    assert p["removed_tests"] == ["relationships_fct_off_x"]

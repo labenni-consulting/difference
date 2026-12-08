@@ -153,6 +153,15 @@ def _markdown_from_payload(payload: dict) -> str:
     if removed_tests:
         lines.extend(["", "**Removed tests**", ""])
         lines.extend(_capped_names(removed_tests))
+    removed_models = payload.get("removed_models") or []
+    if removed_models:
+        lines.extend(["", "**Removed models**", ""])
+        for r in removed_models:
+            note = (
+                " (was already switched off)" if r.get("was_disabled")
+                else " (switched off)" if r.get("now_disabled") else ""
+            )
+            lines.append(f"- `{r['name']}`{note}")
     if downstream:
         heading = (
             "**Models read by the changed tests**"

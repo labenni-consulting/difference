@@ -977,3 +977,58 @@ def test_hash_with_an_object_prototype_name_falls_back_to_the_first_test():
             b.close()
     finally:
         srv.shutdown()
+
+
+def _removals_page(payload):
+    srv, url = demo.serve(render_page(payload))
+    p = pw.sync_playwright().start()
+    b = p.chromium.launch()
+    pg = b.new_page()
+    pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    return srv, p, b, pg, url, errors
+
+
+def test_deleted_models_and_tests_are_listed_in_the_sidebar():
+    payload = demo.build_demo_payload()
+    payload["removed_models"] = [
+        {"name": "fct_old", "former_children": ["int_old_reader"], "was_disabled": True},
+        {"name": "dim_gone", "former_children": []},
+    ]
+    payload["removed_tests"] = ["relationships_fct_old_x"]
+    srv, p, b, pg, url, errors = _removals_page(payload)
+    try:
+        pg.goto(f"{url}/ci/overview?pr=demo")
+        gone = pg.locator("#diff-tree [data-removed]")
+        assert gone.all_inner_texts() == [
+            "fct_old\ndeleted · was already switched off", "dim_gone\ndeleted"]
+        assert pg.locator("#diff-tree .side-group[data-group=removed] b").inner_text() == "2"
+        assert "was already switched off" in pg.locator("#removed-root").inner_text()
+        assert pg.locator("#test-tree [data-removed-test=relationships_fct_old_x]").count() == 1
+        # The changed demo test stays first and clickable; the deleted one is not a link.
+        assert pg.locator("#test-tree a.sidenode").count() >= 1
+        assert pg.locator("#test-tree a[data-removed-test]").count() == 0
+        assert not errors
+    finally:
+        b.close()
+        p.stop()
+        srv.shutdown()
+
+
+def test_pr_that_only_deletes_tests_still_lists_them():
+    payload = demo.build_demo_payload()
+    payload["test_diffs"] = None
+    payload["modified_tests"] = []
+    payload["removed_tests"] = ["relationships_fct_old_x", "validate_old"]
+    srv, p, b, pg, url, errors = _removals_page(payload)
+    try:
+        pg.goto(f"{url}/ci/test?pr=demo")
+        assert pg.locator("#test-tree-label").is_visible()
+        assert pg.locator("#test-tree [data-removed-test]").count() == 2
+        assert "deletes 2" in pg.locator("[data-testid=test-none]").inner_text()
+        assert not errors
+    finally:
+        b.close()
+        p.stop()
+        srv.shutdown()

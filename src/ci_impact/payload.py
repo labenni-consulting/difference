@@ -97,9 +97,13 @@ def risk_verdict(
     if tests_payload.get("have_status") and tests_payload.get("failed"):
         level = "high"
         reasons.append(f"{tests_payload['failed']} check(s) failed")
-    if removed:
+    built = [r["name"] for r in removed if not r.get("was_disabled")]
+    if built:
         level = "high"
-        reasons.append("Removed model(s): " + ", ".join(r["name"] for r in removed))
+        reasons.append("Removed model(s): " + ", ".join(built))
+    off = [r["name"] for r in removed if r.get("was_disabled")]
+    if off:
+        reasons.append("Removed model(s) that were already switched off: " + ", ".join(off))
     if exposures:
         level = "medium" if level == "low" else level
         reasons.append(f"{len(exposures)} Power BI exposure(s) downstream")
@@ -211,6 +215,9 @@ def build_impact_payload(
     under_tests = models_under_tests(current, modified_tests) | models_under_removed_tests(
         baseline, current, gone_tests
     )
+    # Deleting a model or test is worth a page even when nothing else changed.
+    removed = removed_models(baseline, current)
+    removes_something = bool(removed or gone_tests)
     if modified:
         closure_models = closure(current, modified, max_depth)
         impact_models = closure_models | under_tests
@@ -218,12 +225,12 @@ def build_impact_payload(
         # A test-only PR changes no data: the impact view is the models the
         # changed tests read, with their test results; no downstream closure.
         impact_models = under_tests
-        if not impact_models:
+        if not impact_models and not removes_something:
             return None
 
     if pilot_only and not force:
         tagged = {m for m in impact_models if pilot_tag in node_tags(current, m)}
-        if not tagged:
+        if not tagged and not removes_something:
             return None
         if modified:
             # Seed from tagged models of the model closure only: a tagged model in
@@ -320,7 +327,6 @@ def build_impact_payload(
 
     tests_payload = tests_for_closure(current, impact_models | modified, run_results)
     exposures = exposures_impact(current, modified | closure_models)
-    removed = removed_models(baseline, current)
     incremental_gate = build_incremental_full_refresh_gate(
         models_payload,
         impact_models=closure_models | modified,

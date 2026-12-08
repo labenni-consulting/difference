@@ -131,7 +131,11 @@ def _test_fingerprint(uid: str, node: dict[str, Any]) -> str:
 
 
 def test_entry_of(manifest: dict[str, Any], uid: str) -> dict[str, Any]:
-    return (manifest.get("nodes", {}).get(uid) or _unit_tests(manifest).get(uid) or {})
+    return (
+        manifest.get("nodes", {}).get(uid)
+        or _unit_tests(manifest).get(uid)
+        or ((manifest.get("disabled") or {}).get(uid) or [{}])[0]
+    )
 
 
 def test_display_name_of(manifest: dict[str, Any], uid: str) -> str:
@@ -153,13 +157,32 @@ def directly_modified_tests(baseline: dict[str, Any], current: dict[str, Any]) -
     }
 
 
+def _disabled_root_tests(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Root-package tests switched off (``enabled=false``, or on a switched-off model)."""
+    project = project_name(manifest)
+    return {
+        uid: entries[0]
+        for uid, entries in (manifest.get("disabled") or {}).items()
+        if uid.startswith(("test.", "unit_test.")) and entries
+        and (not project or entries[0].get("package_name") == project)
+    }
+
+
 def removed_tests(baseline: dict[str, Any], current: dict[str, Any]) -> set[str]:
-    """Root-package tests (incl. unit tests) in the baseline that no longer exist (unique_ids)."""
+    """Root-package tests (incl. unit tests) in the baseline that no longer exist (unique_ids).
+
+    A test that was already switched off and is now deleted counts too; one the PR
+    only switches off does not (it still exists).
+    """
     now = _root_test_entries(current)
+    gone = set(_root_test_entries(baseline)) | set(_disabled_root_tests(baseline))
     return {
         uid
-        for uid in _root_test_entries(baseline)
-        if uid not in now and uid not in current.get("nodes", {}) and uid not in _unit_tests(current)
+        for uid in gone
+        if uid not in now
+        and uid not in current.get("nodes", {})
+        and uid not in _unit_tests(current)
+        and uid not in (current.get("disabled") or {})
     }
 
 

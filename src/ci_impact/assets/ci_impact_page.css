@@ -293,6 +293,7 @@ a.sidenode:hover { background: #26385a; } .sidenode.sel { background: #2a3d63; c
 .sidenode small { display: block; color: #8f9db3; font-size: 0.72rem; }
 .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; margin-top: 0.35rem; background: #8b95a5; }
 .dot.changed { background: #e08a00; } .dot.identical { background: #4f9a63; } .dot.new { background: #3b7fb5; } .dot.error { background: #d64545; }
+.dot.removed { background: transparent; border: 1.5px solid #d64545; }
 .dot.skipped, .dot.unknown { background: transparent; border: 1.5px solid #8b95a5; }
 main { max-width: 1280px; min-width: 0; }
 @media (max-width: 860px) { .app { grid-template-columns: 1fr; } .side { position: static; height: auto; } }
