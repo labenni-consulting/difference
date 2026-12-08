@@ -159,3 +159,144 @@ def test_build_without_changed_tests_is_disabled():
     out = testdiff.build(test_uids=[], tests_manifest={}, current={}, prod_baseline={}, cfg={}, dsn=None,
                          duckdb_path=None, prod_duckdb_path=None)
     assert out == {"enabled": False, "reason": "no changed tests", "tests": []}
+
+
+def test_modified_model_without_ci_table_is_unavailable_not_identical(conn):
+    tm, cur, prod = _manifests(PER_KEY)
+    exists = _exists(conn)
+    out = testdiff.build_test_diffs(
+        _run(conn), test_uids=["test.p.assert_stock"], tests_manifest=tm, current=cur, prod_baseline=prod,
+        exists=lambda c, s_, t_: c != "ci_db" and exists(c, s_, t_), ci_catalog="ci_db",
+        prod_catalogs=["prod_cache", "prod_src"], modified_models={"model.p.fct_stock"})
+    t = out["tests"][0]
+    assert t["ci"]["error"] and "CI build" in t["ci"]["error"]
+    assert t["ci_vs_prod"] is None and t["status"] == "error"
+    assert t["prod"]["failures"] == 2  # the prod side still runs
+
+
+def test_modified_model_with_no_ci_catalog_is_unavailable(conn):
+    tm, cur, prod = _manifests(PER_KEY)
+    out = testdiff.build_test_diffs(
+        _run(conn), test_uids=["test.p.assert_stock"], tests_manifest=tm, current=cur, prod_baseline=prod,
+        exists=_exists(conn), ci_catalog=None, prod_catalogs=["prod_cache", "prod_src"],
+        modified_models={"model.p.fct_stock"})
+    t = out["tests"][0]
+    assert t["ci"]["error"] and t["ci_vs_prod"] is None
+
+
+def test_unmodified_models_without_ci_catalog_stay_identical_with_note(conn):
+    sql = PER_KEY.replace('"ci"."dbt_local_marts"', '"vantilburg_dwh"."dbt_prod_marts"')
+    tm, cur, prod = _manifests(sql)
+    out = testdiff.build_test_diffs(
+        _run(conn), test_uids=["test.p.assert_stock"], tests_manifest=tm, current=cur, prod_baseline=prod,
+        exists=_exists(conn), ci_catalog=None, prod_catalogs=["prod_cache", "prod_src"])
+    t = out["tests"][0]
+    assert t["ci_vs_prod"]["identical"] and t["ci_vs_prod"]["note"] == "reads no table this PR rebuilt"
+
+
+def test_new_model_only_in_ci_runs_ci_side_and_marks_prod_unavailable(conn):
+    sql = 'select * from "ci"."dbt_local_marts"."fct_new"'
+    tm, cur, prod = _manifests(sql, TOTAL)
+    cur["nodes"]["model.p.fct_new"] = {"name": "fct_new", "relation_name": '"ci"."dbt_local_marts"."fct_new"'}
+    # fct_new exists only in the CI catalog: build it through a writable copy of the CI file
+    exists = _exists(conn)
+    real_run = _run(conn)
+
+    def fake_exists(cat, schema, table):
+        return (cat, table) == ("ci_db", "fct_new") or exists(cat, schema, table)
+
+    def fake_run(q_):
+        return real_run(q_.replace('"ci_db"."dbt_local_marts"."fct_new"', '"ci_db"."dbt_local_marts"."fct_stock"'))
+
+    out = testdiff.build_test_diffs(
+        fake_run, test_uids=["test.p.assert_stock"], tests_manifest=tm, current=cur, prod_baseline=prod,
+        exists=fake_exists, ci_catalog="ci_db", prod_catalogs=["prod_cache", "prod_src"])
+    t = out["tests"][0]
+    assert t["ci"]["error"] is None and t["ci"]["failures"] == 2
+    assert t["prod"]["error"] and t["ci_vs_prod"] is None and t["old_vs_new"] is None
+    assert "cannot run on prod" in t["old_note"]
+
+
+def test_compare_is_not_comparable_when_a_side_is_truncated(tmp_path):
+    con = duckdb.connect(":memory:")
+    con.execute("create table a as select range as v from range(20)")
+    con.execute("create table b as select range as v from range(20)")
+    run = _run(con)
+    sa = testdiff.run_side(run, "a", "select * from a", row_limit=5, max_rows=10)
+    sb = testdiff.run_side(run, "b", "select * from b", row_limit=5, max_rows=10)
+    assert sa["truncated"]
+    cmp = testdiff.compare(run, "a", "b", sa, sb, row_limit=5)
+    assert cmp["identical"] is None and cmp["both"] is None and "truncated" in cmp["note"]
+
+
+def test_old_vs_new_same_columns_added_and_removed():
+    con = duckdb.connect(":memory:")
+    con.execute("create table o as select * from (values (1), (2), (3)) t(v)")
+    con.execute("create table n as select * from (values (2), (3), (4)) t(v)")
+    run = _run(con)
+    so = testdiff.run_side(run, "o", "select * from o", row_limit=10, max_rows=100)
+    sn = testdiff.run_side(run, "n", "select * from n", row_limit=10, max_rows=100)
+    cmp = testdiff.compare(run, "o", "n", so, sn, row_limit=10)
+    assert cmp["same_columns"] and not cmp["identical"]
+    assert (cmp["only_a"], cmp["only_b"], cmp["both"]) == (1, 1, 2)
+    assert {(r["kind"], r["values"]["v"]) for r in cmp["rows"]} == {("removed", 1), ("added", 4)}
+    same = testdiff.compare(run, "o", "o", so, so, row_limit=10)
+    assert same["identical"] is True
+
+
+def test_compare_columns_that_differ_in_case_use_side_a_names():
+    con = duckdb.connect(":memory:")
+    con.execute("create table o as select 1 as V")
+    con.execute("create table n as select 2 as v")
+    run = _run(con)
+    so = testdiff.run_side(run, "o", "select * from o", row_limit=10, max_rows=100)
+    sn = testdiff.run_side(run, "n", "select * from n", row_limit=10, max_rows=100)
+    cmp = testdiff.compare(run, "o", "n", so, sn, row_limit=10)
+    assert cmp["columns_b"] == cmp["columns_a"] == ["V"]
+    assert all("V" in r["values"] for r in cmp["rows"])
+
+
+def test_missing_old_copy_for_existing_test_says_not_compiled(conn):
+    tm, cur, prod = _manifests(TOTAL)
+    t = _build(conn, tm, cur, prod, base_test_uids={"test.p.assert_stock"})["tests"][0]
+    assert "could not be compiled" in t["old_note"]
+    t = _build(conn, tm, cur, prod)["tests"][0]
+    assert "new test" in t["old_note"]
+
+
+def test_scrub_dsn_removes_connection_string_and_password():
+    dsn = "host=db port=5432 user=dbt password=s3cret dbname=x"
+    msg = f'IO Error: Unable to connect to Postgres at "{dsn}": refused; also password=other'
+    out = testdiff.scrub_dsn(msg, dsn)
+    assert "s3cret" not in out and "other" not in out and "<dsn>" in out
+
+
+def test_build_hides_the_dsn_when_attach_fails(monkeypatch, tmp_path):
+    dsn = "host=nonexistent.invalid port=5432 user=dbt password=probe123 dbname=x"
+    import duckdb as ddb
+
+    class Conn:
+        def execute(self, sql, *a):
+            if "ATTACH" in sql and "POSTGRES" in sql:
+                raise RuntimeError(f'Unable to connect to Postgres at "{dsn}"')
+            return self
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ddb, "connect", lambda *a, **k: Conn())
+    out = testdiff.build(test_uids=["t"], tests_manifest={}, current={}, prod_baseline={}, cfg={}, dsn=dsn,
+                         duckdb_path=None, prod_duckdb_path=None)
+    assert out["enabled"] is False and "probe123" not in out["reason"]
+
+
+def test_every_tab_path_has_a_static_web_app_rewrite():
+    import json
+    import re
+
+    root = Path(testdiff.__file__).parent
+    js = (root / "assets" / "ci_impact_page.js").read_text()
+    paths = re.findall(r"'(/ci/[a-z]+)'", js.split("const TAB_PATHS", 1)[1].split("};", 1)[0])
+    routes = {r["route"] for r in json.loads((root / "ci_staticwebapp.config.json").read_text())["routes"]
+              if r.get("rewrite") == "/ci/index.html"}
+    assert paths and set(paths) <= routes, set(paths) - routes

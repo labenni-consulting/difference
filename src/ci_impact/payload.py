@@ -143,6 +143,8 @@ def _build_test_diffs(
     prod_duckdb_path: str | Path | None,
     base_ref: str,
     root: str,
+    modified_models: set[str] | None = None,
+    base_test_uids: set[str] | None = None,
 ) -> dict[str, Any] | None:
     """Result diff per changed test; ``None`` when the PR changes no test."""
     if not modified_tests:
@@ -162,6 +164,8 @@ def _build_test_diffs(
             duckdb_path=Path(duckdb_path) if duckdb_path else None,
             prod_duckdb_path=Path(prod_duckdb_path) if prod_duckdb_path else None,
             sql_diff_for=lambda path: git_diff_for_path(path, base_ref, root),
+            modified_models=modified_models,
+            base_test_uids=base_test_uids,
         )
     except Exception as exc:  # noqa: BLE001
         return {"enabled": False, "reason": str(exc), "tests": []}
@@ -372,6 +376,10 @@ def build_impact_payload(
         prod_duckdb_path=resolved_prod_duckdb,
         base_ref=base_ref,
         root=root,
+        modified_models={
+            uid for uid, n in current.get("nodes", {}).items() if uid.startswith("model.") and n.get("name") in modified
+        },
+        base_test_uids={u for u in baseline.get("nodes", {}) if u.startswith("test.")},
     )
 
     risk = risk_verdict(

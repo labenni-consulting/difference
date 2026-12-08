@@ -422,7 +422,7 @@ def main() -> int:
         default=None,
         help=(
             "Manifest from `dbt compile` of the changed tests (plus their base-branch copies "
-            "named ci_old__<test>); gives each changed test its own page with a result diff"
+            "named ci_old__<test> by default, config test_diff_old_prefix); gives each changed test its own page with a result diff"
         ),
     )
     parser.add_argument(

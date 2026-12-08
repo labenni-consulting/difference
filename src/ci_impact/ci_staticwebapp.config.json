@@ -4,6 +4,8 @@
     {"route": "/ci/diff", "rewrite": "/ci/index.html", "allowedRoles": ["authenticated"]},
     {"route": "/ci/lineage", "rewrite": "/ci/index.html", "allowedRoles": ["authenticated"]},
     {"route": "/ci/columns", "rewrite": "/ci/index.html", "allowedRoles": ["authenticated"]},
+    {"route": "/ci/parity", "rewrite": "/ci/index.html", "allowedRoles": ["authenticated"]},
+    {"route": "/ci/test", "rewrite": "/ci/index.html", "allowedRoles": ["authenticated"]},
     {"route": "/ci/stats", "rewrite": "/ci/index.html", "allowedRoles": ["authenticated"]},
     {"route": "/ci", "rewrite": "/ci/index.html", "allowedRoles": ["authenticated"]},
     {"route": "/ci/*", "allowedRoles": ["authenticated"]},

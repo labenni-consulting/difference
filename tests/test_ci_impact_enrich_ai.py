@@ -345,11 +345,16 @@ def test_report_main_passes_manifest_to_enrichment(monkeypatch, tmp_path: Path):
     payload = {"datadiff": {"enabled": True}}
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.delenv("CI_IMPACT_SKIP_AI", raising=False)
-    monkeypatch.setattr(R, "build_report", lambda **kw: ("# md", payload))
+    report_kw: dict = {}
+    monkeypatch.setattr(R, "build_report", lambda **kw: report_kw.update(kw) or ("# md", payload))
     calls: list[dict] = []
     monkeypatch.setattr(
         A, "enrich_payload_with_ai", lambda p, **kw: calls.append(kw) or {},
     )
-    monkeypatch.setattr("sys.argv", ["report", "--pr", "1", "--manifest", str(manifest)])
+    tests_manifest = tmp_path / "tests_manifest.json"
+    monkeypatch.setattr(
+        "sys.argv", ["report", "--pr", "1", "--manifest", str(manifest), "--tests-manifest", str(tests_manifest)]
+    )
     R.main()
     assert calls == [{"manifest_path": manifest}]
+    assert report_kw["tests_manifest"] == tests_manifest

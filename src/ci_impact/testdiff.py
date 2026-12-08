@@ -31,6 +31,16 @@ DEFAULT_MAX_TESTS = 5
 DEFAULT_MAX_ROWS = 1_000_000
 DEFAULT_OLD_PREFIX = "ci_old__"
 
+_PASSWORD_RE = re.compile(r"password\s*=\s*\S+", re.IGNORECASE)
+
+
+def scrub_dsn(message: str, dsn: str | None) -> str:
+    """Drop the connection string (and any ``password=...``) from an exception text before it is shown."""
+    if dsn:
+        message = message.replace(dsn, "<dsn>")
+    return _PASSWORD_RE.sub("password=<hidden>", message)
+
+
 _REL_RE = re.compile(r'"([^"]+)"\."([^"]+)"\."([^"]+)"')
 
 
@@ -73,7 +83,9 @@ class Placer:
         prod_baseline: dict[str, Any],
         ci_catalog: str | None,
         prod_catalogs: list[str],
+        modified: set[str] | None = None,
     ) -> None:
+        self.modified = modified or set()
         self.exists = exists
         self.ci_rel = _relations(current)
         self.prod_rel = _relations(prod_baseline)
@@ -93,6 +105,9 @@ class Placer:
         st = self.ci_rel.get(uid)
         if self.ci_catalog and st and not uid.startswith("source.") and self.exists(self.ci_catalog, *st):
             return (self.ci_catalog, *st)
+        if uid in self.modified:
+            # The PR changed this model, so prod is not a stand-in for its CI table.
+            return None
         return self.prod(uid, seen)
 
 
@@ -129,7 +144,7 @@ def run_side(run: Run, name: str, sql: str, *, row_limit: int, max_rows: int) ->
     try:
         side = _materialize(run, name, sql, max_rows)
     except Exception as exc:  # noqa: BLE001 — one side failing must not sink the page
-        return {"failures": None, "truncated": False, "columns": [], "rows": [], "error": str(exc).strip()}
+        return {"failures": None, "truncated": False, "columns": [], "rows": [], "error": scrub_dsn(str(exc).strip(), None)}
     side["rows"] = [{k: _jsonable(v) for k, v in r.items()} for r in run(f"select * from {q(name)} limit {row_limit}")]
     return side
 
@@ -141,7 +156,11 @@ def compare(run: Run, a: str, b: str, sa: dict[str, Any], sb: dict[str, Any], *,
     if {c.lower() for c in sa["columns"]} != {c.lower() for c in sb["columns"]}:
         return {"same_columns": False, "identical": False, "only_a": None, "only_b": None, "both": None, "rows": [],
                 "columns_a": sa["columns"], "columns_b": sb["columns"]}
-    cols = ", ".join(q(c) for c in sa["columns"])
+    if sa["truncated"] or sb["truncated"]:
+        return {"same_columns": True, "identical": None, "only_a": None, "only_b": None, "both": None, "rows": [],
+                "columns_a": sa["columns"], "columns_b": sa["columns"],
+                "note": "a side has more failing rows than were kept (truncated), so the two sides cannot be compared"}
+    cols = ", ".join(f"{q(c)} as {q(c)}" for c in sa["columns"])
     only_a = f"select {cols} from {q(a)} except all select {cols} from {q(b)}"
     only_b = f"select {cols} from {q(b)} except all select {cols} from {q(a)}"
     na = int(run(f"select count(*) as n from ({only_a}) x")[0]["n"])
@@ -149,7 +168,7 @@ def compare(run: Run, a: str, b: str, sa: dict[str, Any], sb: dict[str, Any], *,
     rows = [{"kind": "removed", "values": {k: _jsonable(v) for k, v in r.items()}} for r in run(f"{only_a} limit {row_limit}")]
     rows += [{"kind": "added", "values": {k: _jsonable(v) for k, v in r.items()}} for r in run(f"{only_b} limit {row_limit}")]
     return {"same_columns": True, "identical": na == 0 and nb == 0, "only_a": na, "only_b": nb,
-            "both": sa["failures"] - na, "rows": rows, "columns_a": sa["columns"], "columns_b": sb["columns"]}
+            "both": sa["failures"] - na, "rows": rows, "columns_a": sa["columns"], "columns_b": sa["columns"]}
 
 
 def _kind(uid: str, node: dict[str, Any]) -> str:
@@ -170,6 +189,7 @@ def diff_test(
     row_limit: int,
     max_rows: int,
     sql_diff: str | None,
+    existed_on_base: bool = False,
 ) -> dict[str, Any]:
     out: dict[str, Any] = {
         "name": node.get("name", uid), "unique_id": uid, "kind": _kind(uid, node),
@@ -191,30 +211,48 @@ def diff_test(
 
     prod_sql, bad_p, _ = rewrite(sql, index, placer.prod)
     ci_sql, bad_c, used = rewrite(sql, index, placer.ci)
-    bad = sorted(set(bad_p + bad_c))
-    if bad:
-        out.update(status="error", reason="cannot place relation(s) in CI or prod: " + ", ".join(bad[:5]))
+    if bad_p and bad_c:
+        out.update(status="error", reason="cannot place relation(s) in CI or prod: " + ", ".join(sorted(set(bad_p + bad_c))[:5]))
         return out
     rebuilt = sorted(u.split(":", 1)[1].split(".")[-1] for u in used if u.startswith(f"{placer.ci_catalog}:"))
     out["reads_rebuilt"] = rebuilt
 
+    def unavailable(why: str, names: list[str]) -> dict[str, Any]:
+        return {"failures": None, "truncated": False, "columns": [], "rows": [],
+                "error": f"{why}: " + ", ".join(sorted(set(names))[:5])}
+
     t_prod, t_ci, t_old = f"td{slot}_prod", f"td{slot}_ci", f"td{slot}_old"
-    out["prod"] = run_side(run, t_prod, prod_sql, row_limit=row_limit, max_rows=max_rows)
-    if rebuilt:
+    if bad_p:
+        out["prod"] = unavailable("cannot place relation(s) on prod (a model this PR adds?)", bad_p)
         out["ci"] = run_side(run, t_ci, ci_sql, row_limit=row_limit, max_rows=max_rows)
-        out["ci_vs_prod"] = compare(run, t_prod, t_ci, out["prod"], out["ci"], row_limit=row_limit)
+    elif bad_c:
+        out["prod"] = run_side(run, t_prod, prod_sql, row_limit=row_limit, max_rows=max_rows)
+        out["ci"] = unavailable("cannot place relation(s) in the CI build (not built)", bad_c)
     else:
-        # Same tables on both sides: the result is the prod result by construction.
-        out["ci"] = out["prod"]
-        if not out["prod"].get("error"):
-            out["ci_vs_prod"] = {"same_columns": True, "identical": True, "only_a": 0, "only_b": 0,
-                                 "both": out["prod"]["failures"], "rows": [], "columns_a": out["prod"]["columns"],
-                                 "columns_b": out["prod"]["columns"], "note": "reads no table this PR rebuilt"}
+        out["prod"] = run_side(run, t_prod, prod_sql, row_limit=row_limit, max_rows=max_rows)
+        if rebuilt:
+            out["ci"] = run_side(run, t_ci, ci_sql, row_limit=row_limit, max_rows=max_rows)
+            out["ci_vs_prod"] = compare(run, t_prod, t_ci, out["prod"], out["ci"], row_limit=row_limit)
+        else:
+            # Reads no model this PR changed: the result is the prod result by construction.
+            out["ci"] = out["prod"]
+            if not out["prod"].get("error"):
+                out["ci_vs_prod"] = {"same_columns": True, "identical": True, "only_a": 0, "only_b": 0,
+                                     "both": out["prod"]["failures"], "rows": [], "columns_a": out["prod"]["columns"],
+                                     "columns_b": out["prod"]["columns"], "note": "reads no table this PR rebuilt"}
+    if bad_p:
+        out["ci_vs_prod"] = None
 
     old_sql = (old_node or {}).get("compiled_code")
-    if old_node is None:
-        out["old_note"] = "new test — no version on the base branch" if out["kind"] == "singular" else \
-            "generic test — the base-branch version is not compiled, so old vs new is not compared"
+    if bad_p:
+        out["old_note"] = "old vs new is not compared: the new test cannot run on prod"
+    elif old_node is None:
+        if out["kind"] != "singular":
+            out["old_note"] = "generic test — the base-branch version is not compiled, so old vs new is not compared"
+        elif existed_on_base:
+            out["old_note"] = "the test exists on the base branch, but its base-branch version could not be compiled"
+        else:
+            out["old_note"] = "new test — no version on the base branch"
     elif not old_sql:
         out["old_note"] = "the base-branch version was not compiled"
     else:
@@ -245,6 +283,8 @@ def build_test_diffs(
     max_tests: int = DEFAULT_MAX_TESTS,
     max_rows: int = DEFAULT_MAX_ROWS,
     old_prefix: str = DEFAULT_OLD_PREFIX,
+    modified_models: set[str] | None = None,
+    base_test_uids: set[str] | None = None,
 ) -> dict[str, Any]:
     nodes = {**current.get("nodes", {}), **tests_manifest.get("nodes", {})}
     unit = current.get("unit_tests") or {}
@@ -252,7 +292,7 @@ def build_test_diffs(
                    if u.startswith("test.") and str(n.get("name", "")).startswith(old_prefix)}
     index = relation_index(tests_manifest, current, prod_baseline)
     placer = Placer(exists=exists, current=current, prod_baseline=prod_baseline,
-                    ci_catalog=ci_catalog, prod_catalogs=prod_catalogs)
+                    ci_catalog=ci_catalog, prod_catalogs=prod_catalogs, modified=modified_models)
     tests: list[dict[str, Any]] = []
     for slot, uid in enumerate(sorted(test_uids)):
         node = nodes.get(uid) or unit.get(uid) or {"name": uid}
@@ -265,9 +305,10 @@ def build_test_diffs(
                 run, uid=uid, node=node, old_node=old_by_name.get(node.get("name", "")), index=index,
                 placer=placer, slot=slot, row_limit=row_limit, max_rows=max_rows,
                 sql_diff=sql_diff_for(node.get("original_file_path")),
+                existed_on_base=uid in (base_test_uids or set()),
             ))
         except Exception as exc:  # noqa: BLE001 — one test must not sink the others
-            tests.append({"name": node.get("name", uid), "unique_id": uid, "status": "error", "reason": str(exc)})
+            tests.append({"name": node.get("name", uid), "unique_id": uid, "status": "error", "reason": scrub_dsn(str(exc), None)})
     return {"enabled": True, "reason": None, "tests": tests}
 
 
@@ -282,6 +323,8 @@ def build(
     duckdb_path: Path | None,
     prod_duckdb_path: Path | None,
     sql_diff_for: Callable[[str | None], str | None] = lambda _p: None,
+    modified_models: set[str] | None = None,
+    base_test_uids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Open the DuckDB connection (CI file + prod attach) and run :func:`build_test_diffs`."""
     if not test_uids:
@@ -305,7 +348,7 @@ def build(
                 conn.execute(f"ATTACH {lit(dsn)} AS prod_pg (TYPE POSTGRES, READ_ONLY)")
                 prod_catalogs.append("prod_pg")
             except Exception as exc:  # noqa: BLE001
-                pg_err = str(exc)
+                pg_err = scrub_dsn(str(exc), dsn)
         if prod_duckdb_path and Path(prod_duckdb_path).exists():
             conn.execute(f"ATTACH {lit(str(prod_duckdb_path))} AS prod_cache (READ_ONLY)")
             prod_catalogs.append("prod_cache")
@@ -327,13 +370,13 @@ def build(
         return build_test_diffs(
             run, test_uids=test_uids, tests_manifest=tests_manifest, current=current,
             prod_baseline=prod_baseline, exists=exists, ci_catalog=ci_catalog, prod_catalogs=prod_catalogs,
-            sql_diff_for=sql_diff_for,
+            sql_diff_for=sql_diff_for, modified_models=modified_models, base_test_uids=base_test_uids,
             row_limit=int(cfg.get("test_diff_row_limit", DEFAULT_ROW_LIMIT)),
             max_tests=int(cfg.get("test_diff_max_tests", DEFAULT_MAX_TESTS)),
             max_rows=int(cfg.get("test_diff_max_rows", DEFAULT_MAX_ROWS)),
             old_prefix=str(cfg.get("test_diff_old_prefix", DEFAULT_OLD_PREFIX)),
         )
     except Exception as exc:  # noqa: BLE001
-        return {"enabled": False, "reason": str(exc), "tests": []}
+        return {"enabled": False, "reason": scrub_dsn(str(exc), dsn), "tests": []}
     finally:
         conn.close()

@@ -644,3 +644,47 @@ def test_test_diffs_run_with_tests_manifest(tmp_path, monkeypatch):
     assert p["test_diffs"]["tests"] == [{"name": "x"}]
     assert seen["test_uids"] == [TEST_UID]
     assert seen["tests_manifest"] == {"nodes": {}}
+
+
+def test_build_report_passes_tests_manifest_to_payload(monkeypatch, tmp_path):
+    from ci_impact import report as R
+
+    seen = {}
+    monkeypatch.setattr(R, "build_impact_payload", lambda **kw: seen.update(kw))
+    tm = tmp_path / "tm.json"
+    R.build_report(
+        pr_number="1", baseline_manifest=tmp_path / "b.json", current_manifest=tmp_path / "c.json",
+        pg_dsn=None, force=False, tests_manifest=tm,
+    )
+    assert seen["tests_manifest"] == tm
+
+
+def test_test_diffs_sql_diff_comes_from_git_diff_for_path(tmp_path, monkeypatch):
+    import ci_impact.payload as P
+    import ci_impact.testdiff as td
+
+    base, cur = _test_only_manifests(tmp_path, add_test=True)
+    tm = tmp_path / "tests_manifest.json"
+    tm.write_text(json.dumps({"nodes": {}}))
+    seen = {}
+    monkeypatch.setattr(td, "build", lambda **kw: seen.update(kw) or {"enabled": True, "reason": None, "tests": []})
+    monkeypatch.setattr(P, "git_diff_for_path", lambda path, ref, root: f"diff:{path}:{ref}:{root}")
+    L.build_impact_payload(
+        pr_number="999", baseline_manifest=base, current_manifest=cur, pg_dsn=None, force=False, tests_manifest=tm,
+    )
+    out = seen["sql_diff_for"]("tests/x.sql")
+    assert out.startswith("diff:tests/x.sql:origin/main:")
+
+
+def test_test_diffs_gets_base_tests_and_modified_models(tmp_path, monkeypatch):
+    import ci_impact.testdiff as td
+
+    base, cur = _test_only_manifests(tmp_path, add_test=True)
+    tm = tmp_path / "tests_manifest.json"
+    tm.write_text(json.dumps({"nodes": {}}))
+    seen = {}
+    monkeypatch.setattr(td, "build", lambda **kw: seen.update(kw) or {"enabled": True, "reason": None, "tests": []})
+    L.build_impact_payload(
+        pr_number="999", baseline_manifest=base, current_manifest=cur, pg_dsn=None, force=False, tests_manifest=tm,
+    )
+    assert TEST_UID not in seen["base_test_uids"] and seen["modified_models"] == set()

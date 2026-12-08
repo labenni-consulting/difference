@@ -2,12 +2,25 @@
     // Shares `data`, `esc`, `fmtN`, `tabUrl` and `activateTab` with ci_impact_page.js.
     (function () {
       const td = data.test_diffs || null;
-      const names = [...new Set([...((td && td.tests) || []).map(t => t.name), ...(data.modified_tests || [])])];
+      const tdTests = (td && td.tests) || [];
+      // Test names are not unique (unit tests on two models can share one): such a test is keyed by its unique_id, the rest by name.
+      const nameCount = {};
+      tdTests.forEach(t => { nameCount[t.name] = (nameCount[t.name] || 0) + 1; });
+      const keyOf = t => nameCount[t.name] > 1 && t.unique_id ? t.unique_id : t.name;
+      const labels = {};
+      tdTests.forEach(t => { labels[keyOf(t)] = t.name; });
+      (data.modified_tests || []).forEach(n => { if (!nameCount[n]) labels[n] = n; });
+      const names = Object.keys(labels);
       const tree = document.getElementById('test-tree');
       const mainEl = document.getElementById('test-main');
-      if (!names.length || !tree || !mainEl) return;
+      if (mainEl && !names.length) {
+        mainEl.innerHTML = '<p class="muted" data-testid="test-none">This PR changes no tests.</p>';
+        return;
+      }
+      if (!tree || !mainEl) return;
       document.getElementById('test-tree-label').hidden = false;
-      const byName = Object.fromEntries(((td && td.tests) || []).map(t => [t.name, t]));
+      const byName = Object.fromEntries(tdTests.map(t => [keyOf(t), t]));
+      const modelsInDiff = new Set(((data.datadiff && data.datadiff.models) || []).map(m => m.model));
       let current = null;
 
       const fails = s => s && s.failures != null ? fmtN(s.failures) + (s.truncated ? '+' : '') : '—';
@@ -16,25 +29,29 @@
         if (t.status === 'error') return { cls: 'error', label: 'error' };
         if (t.status === 'skipped') return { cls: 'skipped', label: 'not run' };
         const ovn = t.old_vs_new, cvp = t.ci_vs_prod;
-        const diff = (ovn && !ovn.identical) || (cvp && !cvp.identical);
+        const diff = (ovn && ovn.identical === false) || (cvp && cvp.identical === false);
+        const incomparable = (ovn && ovn.identical === null) || (cvp && cvp.identical === null);
+        if (!diff && incomparable) return { cls: 'unknown', label: fails(t.prod) + ' failing on prod · not comparable' };
         return { cls: diff ? 'changed' : 'identical', label: fails(t.prod) + ' failing on prod' + (diff ? ' · result changed' : '') };
       }
 
       tree.innerHTML = names.map(n => {
         const st = testState(byName[n]);
         return '<a class="sidenode" href="' + tabUrl('test', encodeURIComponent(n)) + '" data-open-test="' + esc(n) + '"><i class="dot ' + st.cls + '"></i><span><code>' +
-          esc(n).replace(/_/g, '_<wbr>') + '</code><small>' + esc(st.label) + '</small></span></a>';
+          esc(labels[n]).replace(/_/g, '_<wbr>') + '</code><small>' + esc(st.label) + '</small></span></a>';
       }).join('');
 
       const cell = v => v === null || v === undefined ? '<em class="ddnull">null</em>' : esc(v);
-      function rowsTable(cols, rows, testid) {
+      // `compared` = rows from a side-vs-side comparison, shaped {kind, values}; otherwise plain failing rows.
+      function rowsTable(cols, rows, testid, compared) {
         if (!cols.length) return '<p class="muted">No columns.</p>';
         if (!rows.length) return '<p class="muted" data-testid="' + testid + '-empty">No failing rows.</p>';
         return '<div class="dd-scroll rows"><table class="ddrows" data-testid="' + testid + '"><thead><tr>' + cols.map(c => '<th><code>' + esc(c) + '</code></th>').join('') +
           '</tr></thead><tbody>' + rows.map(r => {
-            const vals = r.values || r;
-            return '<tr class="ddrow ' + (r.kind || 'same') + '"' + (r.kind ? ' data-kind="' + r.kind + '"' : '') + '>' +
-              cols.map(c => '<td>' + (r.kind ? '<span class="' + (r.kind === 'added' ? 'ddnew' : 'ddold') + '">' + cell(vals[c]) + '</span>' : cell(vals[c])) + '</td>').join('') + '</tr>';
+            const vals = compared ? r.values : r;
+            const kind = compared ? (r.kind === 'added' ? 'added' : 'removed') : '';
+            return '<tr class="ddrow ' + (kind || 'same') + '"' + (kind ? ' data-kind="' + kind + '"' : '') + '>' +
+              cols.map(c => '<td>' + (kind ? '<span class="' + (kind === 'added' ? 'ddnew' : 'ddold') + '">' + cell(vals[c]) + '</span>' : cell(vals[c])) + '</td>').join('') + '</tr>';
           }).join('') + '</tbody></table></div>';
       }
       const sideErr = s => s && s.error ? '<p class="dd-warn">' + esc(s.error) + '</p>' : '';
@@ -44,6 +61,8 @@
       function cmpHtml(cmp, a, b, la, lb, testid) {
         let h = sideErr(a) + sideErr(b);
         if (!cmp) return h;
+        if (cmp.identical === null) return h + '<p class="td-note" data-testid="' + testid + '-incomparable"><span class="chip unknown">not comparable</span> ' + esc(cmp.note || 'The two sides cannot be compared.') +
+          ' ' + esc(la) + ': ' + fails(a) + ' failing rows, ' + esc(lb) + ': ' + fails(b) + '.</p>';
         if (cmp.note) return h + '<p class="td-note" data-testid="' + testid + '-note"><span class="chip identical">same result</span> ' + esc(cmp.note) +
           ' — both sides read the same tables, so they return the same ' + fails(b) + ' failing rows.</p>' + rowsTable(b.columns || [], b.rows || [], testid + '-rows') + more(b, 'failing rows');
         if (!cmp.same_columns) {
@@ -54,7 +73,9 @@
         h += '<p class="ddnums" data-testid="' + testid + '-counts">' + (cmp.identical ? '<span class="chip identical">same result</span> ' : '') +
           fmtN(cmp.both) + ' failing rows on both · <span class="c-add">+' + fmtN(cmp.only_b) + ' only ' + esc(lb) + '</span> · <span class="c-rem">−' + fmtN(cmp.only_a) + ' only ' + esc(la) + '</span></p>';
         if (cmp.identical) return h + rowsTable(b.columns || [], b.rows || [], testid + '-rows') + more(b, 'failing rows');
-        return h + rowsTable(cmp.columns_b || [], cmp.rows || [], testid + '-rows') +
+        const shownRows = (cmp.rows || []).length, differing = (cmp.only_a || 0) + (cmp.only_b || 0);
+        return h + rowsTable(cmp.columns_b || [], cmp.rows || [], testid + '-rows', true) +
+          (differing > shownRows ? '<p class="muted ddnote" data-testid="' + testid + '-more">First ' + fmtN(shownRows) + ' of ' + fmtN(differing) + ' differing rows.</p>' : '') +
           '<p class="muted ddnote">green = fails only ' + esc(lb) + ' · red = fails only ' + esc(la) + '</p>';
       }
 
@@ -68,9 +89,10 @@
 
       function render(name) {
         const t = byName[name];
+        const label = labels[name] || name;
         const st = testState(t);
-        let h = '<div data-testid="test-detail" data-test="' + esc(name) + '"><div class="crumb">Tests › <code>' + esc(name) + '</code></div>' +
-          '<h2><code>' + esc(name) + '</code> <span class="chip ' + st.cls + '">' + esc(st.cls === 'changed' ? 'result changed' : st.label) + '</span></h2>';
+        let h = '<div data-testid="test-detail" data-test="' + esc(label) + '"><div class="crumb">Tests › <code>' + esc(label) + '</code></div>' +
+          '<h2><code>' + esc(label) + '</code> <span class="chip ' + st.cls + '">' + esc(st.cls === 'changed' ? 'result changed' : st.label) + '</span></h2>';
         if (!t) {
           mainEl.innerHTML = h + '<p class="dd-warn" data-testid="test-unavailable">No result diff for this test' + (td && td.reason ? ': ' + esc(td.reason) : '') + '.</p></div>';
           return;
@@ -78,7 +100,9 @@
         const meta = [esc(t.kind || 'test')];
         if (t.path) meta.push('<code>' + esc(t.path) + '</code>');
         if (t.severity) meta.push('severity <code>' + esc(t.severity) + '</code>');
-        if ((t.models || []).length) meta.push('reads ' + t.models.map(m => '<a href="' + tabUrl('diff', encodeURIComponent(m)) + '" data-open="' + esc(m) + '"><code>' + esc(m) + '</code></a>').join(', '));
+        if ((t.models || []).length) meta.push('reads ' + t.models.map(m => modelsInDiff.has(m)
+          ? '<a href="' + tabUrl('diff', encodeURIComponent(m)) + '" data-open="' + esc(m) + '"><code>' + esc(m) + '</code></a>'
+          : '<code>' + esc(m) + '</code>').join(', '));
         h += '<div class="card"><p class="ddmeta" data-testid="test-meta">' + meta.join(' · ') + '</p>';
         if (t.reason) h += '<p class="dd-warn" data-testid="test-reason">' + esc(t.reason) + '</p>';
         if (t.status === 'skipped' || (t.status === 'error' && !t.prod)) { mainEl.innerHTML = h + '</div>' + sqlDiffHtml(t) + '</div>'; return; }

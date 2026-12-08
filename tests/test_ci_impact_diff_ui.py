@@ -854,3 +854,52 @@ def test_test_page_without_result_diff_says_why():
             b.close()
     finally:
         srv.shutdown()
+
+
+def _serve_and_open(payload, hash_):
+    srv, url = demo.serve(render_page(payload))
+    p = pw.sync_playwright().start()
+    b = p.chromium.launch()
+    pg = b.new_page()
+    pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+    pg.goto(f"{url}/ci/test?pr=demo#{hash_}")
+    return srv, p, b, pg
+
+
+def test_test_page_columns_named_kind_and_values_and_incomparable_sides():
+    payload = demo.build_demo_payload()
+    t = payload["test_diffs"]["tests"][0]
+    evil = 'x" onmouseover="window.__xss=1'
+    t["prod"].update(columns=["kind", "values"], rows=[{"kind": evil, "values": 5}], failures=1, truncated=False)
+    t["old"].update(columns=["kind", "values"], rows=[{"kind": evil, "values": 5}], failures=1, truncated=False)
+    t["old_vs_new"] = {"same_columns": True, "identical": True, "only_a": 0, "only_b": 0, "both": 1, "rows": [],
+                       "columns_a": ["kind", "values"], "columns_b": ["kind", "values"]}
+    t["ci_vs_prod"] = {"same_columns": True, "identical": None, "only_a": None, "only_b": None, "both": None,
+                       "rows": [], "columns_a": [], "columns_b": [], "note": "truncated, cannot be compared"}
+    t["models"] = ["not_in_the_data_diff"]
+    srv, p, b, pg = _serve_and_open(payload, t["name"])
+    try:
+        row = pg.locator("[data-testid=test-old-new-rows] tbody tr")
+        assert row.count() == 1 and row.get_attribute("data-kind") is None
+        assert evil in row.inner_text() and "5" in row.inner_text()
+        assert pg.evaluate("() => window.__xss || 0") == 0
+        sec = pg.locator("#test-ci-prod")
+        assert "not comparable" in sec.inner_text() and "same result" not in sec.inner_text()
+        assert pg.locator("[data-testid=test-meta] a[data-open]").count() == 0
+    finally:
+        b.close()
+        p.stop()
+        srv.shutdown()
+
+
+def test_test_page_without_changed_tests_says_so():
+    payload = demo.build_demo_payload()
+    payload["test_diffs"] = None
+    payload["modified_tests"] = []
+    srv, p, b, pg = _serve_and_open(payload, "")
+    try:
+        assert "no tests" in pg.locator("[data-testid=test-none]").inner_text()
+    finally:
+        b.close()
+        p.stop()
+        srv.shutdown()
