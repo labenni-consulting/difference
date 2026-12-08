@@ -95,6 +95,80 @@ def _capped_names(names: list[str], cap: int = TEST_LIST_CAP) -> list[str]:
     return lines
 
 
+DATADIFF_ROW_CAP = 15
+DATADIFF_COLUMN_CAP = 3
+
+
+def _fmt_n(n: object) -> str:
+    return f"{n:,}" if isinstance(n, int) else "—"
+
+
+def _datadiff_columns(cols: list[dict]) -> str:
+    """Column names with their changed-row count; names only, never values."""
+    changed = sorted(
+        (c for c in cols if c.get("status") == "changed"),
+        key=lambda c: -(c.get("changed_rows") or 0),
+    )
+    parts = [
+        f"`{c['name']}` ({_fmt_n(c['changed_rows'])})" if c.get("changed_rows") else f"`{c['name']}` (type)"
+        for c in changed[:DATADIFF_COLUMN_CAP]
+    ]
+    if len(changed) > DATADIFF_COLUMN_CAP:
+        parts.append(f"+{len(changed) - DATADIFF_COLUMN_CAP} more")
+    parts += [f"+`{c['name']}`" for c in cols if c.get("status") == "added"]
+    parts += [f"−`{c['name']}`" for c in cols if c.get("status") == "removed"]
+    return ", ".join(parts) or "—"
+
+
+def _datadiff_row(m: dict) -> str:
+    status = m.get("status")
+    rows = f"{_fmt_n(m.get('rows_prod'))} → {_fmt_n(m.get('rows_ci'))}"
+    if status == "new":
+        counts = ["new model", "", ""]
+    elif status == "no_key":
+        counts = ["no key", "", ""]
+    elif status == "error":
+        counts = ["diff failed", "", ""]
+    else:
+        counts = [_fmt_n(m.get(k)) for k in ("rows_changed", "rows_added", "rows_removed")]
+    sample = (m.get("sampled") or {}).get("keep_one_in")
+    note = f" _(sample 1 in {sample})_" if sample else ""
+    return f"| `{m['model']}`{note} | {rows} | " + " | ".join(counts) + f" | {_datadiff_columns(m.get('columns') or [])} |"
+
+
+def _markdown_datadiff_section(payload: dict) -> list[str]:
+    """Row and column counts per diffed model. The comment sits outside the Entra
+    login, so it carries counts and column names only: no sample rows, value
+    transitions or error text (those stay on the page)."""
+    dd = payload.get("datadiff") or {}
+    models = dd.get("models") or []
+    if not dd.get("enabled") or not models:
+        return []
+
+    def weight(m: dict) -> int:
+        return sum(m.get(k) or 0 for k in ("rows_changed", "rows_added", "rows_removed"))
+
+    differing = sorted((m for m in models if m.get("status") != "identical"), key=lambda m: -weight(m))
+    identical = sorted(m["model"] for m in models if m.get("status") == "identical")
+    lines = ["", "### Data diff (prod → CI)", ""]
+    summary = f"**{len(differing)}** model(s) differ, **{len(identical)}** identical"
+    if dd.get("skipped"):
+        summary += f", {len(dd['skipped'])} not diffed"
+    lines += [summary + ". Counts only; sample rows are on the CI impact page.", ""]
+    if differing:
+        lines += [
+            "| model | rows prod → CI | rows changed | added | removed | columns changed (rows) |",
+            "|-------|----------------|--------------|-------|---------|------------------------|",
+        ]
+        lines += [_datadiff_row(m) for m in differing[:DATADIFF_ROW_CAP]]
+        if len(differing) > DATADIFF_ROW_CAP:
+            lines.append(f"\n_… and {len(differing) - DATADIFF_ROW_CAP} more on the CI impact page._")
+    if identical:
+        lines += ["", "<details><summary>Identical models</summary>", "",
+                  ", ".join(f"`{n}`" for n in identical), "", "</details>"]
+    return lines
+
+
 def _markdown_from_payload(payload: dict) -> str:
     cfg = load_config()
     marker = cfg.get("comment_marker", "### 📊 dbt slim-CI impact")
@@ -189,6 +263,8 @@ def _markdown_from_payload(payload: dict) -> str:
                 parts.append("− " + ", ".join(f"`{c}`" for c in cc["removed"]))
             detail = "; ".join(parts) or "SQL changed; no column add/remove"
             lines.append(f"- `{m['name']}`{tag} — {detail}")
+
+    lines.extend(_markdown_datadiff_section(payload))
 
     tests = payload.get("tests") or {}
     if tests.get("total"):

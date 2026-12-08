@@ -156,3 +156,56 @@ def test_markdown_renders_contract_and_exposures_when_present():
     assert "Contract breaking changes" in md
     assert "Power BI exposures" in md
     assert "without a check" in md  # untested-new-column warning
+
+
+def _datadiff_payload() -> dict:
+    payload = json.loads((FIX / "payload_sample.json").read_text())
+    payload["datadiff"] = {
+        "enabled": True,
+        "skipped": [],
+        "models": [
+            {"model": "dim_department", "status": "identical", "rows_prod": 10, "rows_ci": 10,
+             "rows_changed": 0, "rows_added": 0, "rows_removed": 0, "columns": []},
+            {"model": "fct_sales", "status": "changed", "rows_prod": 1204331, "rows_ci": 1204340,
+             "rows_changed": 12, "rows_added": 9, "rows_removed": 0, "sampled": {"keep_one_in": 4},
+             "columns": [
+                 {"name": "amt_net_revenue", "status": "changed", "changed_rows": 12,
+                  "transitions": [{"old": "SECRET_OLD", "new": "SECRET_NEW", "rows": 12}]},
+                 {"name": "store_code", "status": "same", "changed_rows": 0},
+                 {"name": "is_return", "status": "added"},
+             ],
+             "rows": [{"key": "SECRET_KEY", "amt_net_revenue": "SECRET_ROW"}]},
+            {"model": "int_broken", "status": "error", "error": "SECRET_ERROR (Key)=(42)",
+             "rows_prod": None, "rows_ci": None, "columns": []},
+        ],
+    }
+    return payload
+
+
+def test_markdown_datadiff_table_counts_only():
+    md = R._markdown_from_payload(_datadiff_payload())
+    assert "### Data diff (prod → CI)" in md
+    assert "**2** model(s) differ, **1** identical" in md
+    assert "| `fct_sales` _(sample 1 in 4)_ | 1,204,331 → 1,204,340 | 12 | 9 | 0 | `amt_net_revenue` (12), +`is_return` |" in md
+    assert "| `int_broken` | — → — | diff failed |" in md
+    assert "<summary>Identical models</summary>" in md
+    # The comment is outside the Entra login: no values from sample rows, transitions or errors.
+    assert "SECRET" not in md
+
+
+def test_markdown_datadiff_absent_when_disabled():
+    payload = _datadiff_payload()
+    payload["datadiff"]["enabled"] = False
+    assert "Data diff" not in R._markdown_from_payload(payload)
+
+
+def test_markdown_datadiff_caps_rows():
+    payload = _datadiff_payload()
+    payload["datadiff"]["models"] = [
+        {"model": f"m{i:02d}", "status": "changed", "rows_prod": 1, "rows_ci": 1,
+         "rows_changed": i, "rows_added": 0, "rows_removed": 0, "columns": []}
+        for i in range(R.DATADIFF_ROW_CAP + 4)
+    ]
+    md = R._markdown_from_payload(payload)
+    assert "… and 4 more on the CI impact page" in md
+    assert "`m00`" not in md  # smallest diffs are the ones cut
