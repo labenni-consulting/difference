@@ -332,3 +332,53 @@ def test_time_out_of_one_test_leaves_the_other_tests_and_sides(conn):
     assert by["slow"]["prod"]["error"] == "time-out after 0.5 s"
     assert by["assert_stock"]["status"] == "compared"
     assert by["assert_stock"]["prod"]["failures"] == 2 and by["assert_stock"]["ci"]["failures"] == 0
+
+
+def test_statement_timeout_added_to_key_value_dsn():
+    out = testdiff.with_statement_timeout("host=db user=dbt password=s3cret dbname=x", 2)
+    assert out == "host=db user=dbt password=s3cret dbname=x options='-c statement_timeout=2000'"
+
+
+def test_statement_timeout_merges_into_existing_key_value_options():
+    out = testdiff.with_statement_timeout("host=db options='-c search_path=a' dbname=x", 1.5)
+    assert out == "host=db options='-c search_path=a -c statement_timeout=1500' dbname=x"
+    assert out.count("options=") == 1
+
+
+def test_statement_timeout_added_to_uri_dsn():
+    out = testdiff.with_statement_timeout("postgresql://dbt:pw@db:5432/x?sslmode=require", 2)
+    assert out == "postgresql://dbt:pw@db:5432/x?sslmode=require&options=-c%20statement_timeout%3D2000"
+
+
+def test_statement_timeout_merges_into_existing_uri_options():
+    out = testdiff.with_statement_timeout("postgresql://db/x?options=-c%20search_path%3Da", 2)
+    assert out == "postgresql://db/x?options=-c%20search_path%3Da%20-c%20statement_timeout%3D2000"
+
+
+def test_postgres_statement_timeout_is_reported_as_time_out():
+    limit = testdiff.Limit(60, lambda: None)
+
+    def boom():
+        raise RuntimeError("Postgres error: canceling statement due to statement timeout")
+
+    with pytest.raises(TimeoutError, match="time-out after 60 s"):
+        limit.guard(boom)
+
+
+def test_scrub_dsn_hides_password_of_dsn_with_timeout_option():
+    dsn = testdiff.with_statement_timeout("host=db user=dbt password=s3cret dbname=x", 2)
+    out = testdiff.scrub_dsn(f'Unable to connect at "{dsn}"', dsn)
+    assert "s3cret" not in out
+
+
+def test_late_timer_fire_does_not_interrupt_next_query():
+    import threading
+
+    calls: list[int] = []
+    limit = testdiff.Limit(0.05, lambda: calls.append(1))
+    assert limit.guard(lambda: "ok") == "ok"
+    threading.Event().wait(0.15)
+    assert calls == []
+    with pytest.raises(TimeoutError):
+        limit.guard(lambda: (threading.Event().wait(0.3), 1 / 0))
+    assert calls == [1]

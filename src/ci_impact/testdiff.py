@@ -15,11 +15,19 @@ Every query runs in one DuckDB connection with the CI build file attached as
 ``ci_db`` and prod attached read-only as ``prod_pg`` (and/or ``prod_cache``).
 Relation names in the compiled SQL are rewritten by (schema, table) to those
 catalogs; a name that cannot be placed is an error, never a silent wrong table.
+
+Limits (keys in the ``cfg`` mapping): ``test_diff_timeout_s`` is the time-out per side
+query, ``test_diff_max_rows`` the failing rows kept per side and ``test_diff_max_tests``
+the number of changed tests that are run. Worst case the run takes
+``test_diff_max_tests`` x 3 sides x ``test_diff_timeout_s`` (defaults: 5 x 3 x 120 s = 30 min).
+The time-out bounds Postgres through ``statement_timeout`` in the prod DSN and DuckDB
+through an interrupt.
 """
 from __future__ import annotations
 
 import re
 import threading
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 from pathlib import Path
 from typing import Any, Callable
 
@@ -42,6 +50,28 @@ def scrub_dsn(message: str, dsn: str | None) -> str:
     if dsn:
         message = message.replace(dsn, "<dsn>")
     return _PASSWORD_RE.sub("password=<hidden>", message)
+
+
+def with_statement_timeout(dsn: str, seconds: float) -> str:
+    """The DSN with ``-c statement_timeout=<ms>`` in its libpq ``options``; an existing ``options`` is kept and extended."""
+    opt = f"-c statement_timeout={max(1, int(seconds * 1000))}"
+    if re.match(r"^postgres(ql)?://", dsn, re.IGNORECASE):
+        parts = urlsplit(dsn)
+        pairs = parse_qsl(parts.query, keep_blank_values=True)
+        merged = [(k, f"{v} {opt}" if k == "options" else v) for k, v in pairs]
+        if not any(k == "options" for k, _ in pairs):
+            merged.append(("options", opt))
+        query = urlencode(merged, quote_via=quote)
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
+    m = re.search(r"""(^|\s)options\s*=\s*(?:'((?:[^'\\]|\\.)*)'|(\S+))""", dsn)
+    if m:
+        old = m.group(2) if m.group(2) is not None else m.group(3)
+        return f"{dsn[:m.start()]}{m.group(1)}options='{old} {opt}'{dsn[m.end():]}"
+    return f"{dsn.rstrip()} options='{opt}'"
+
+
+def is_timeout_error(exc: BaseException) -> bool:
+    return "statement timeout" in str(exc).lower()
 
 
 _REL_RE = re.compile(r'"([^"]+)"\."([^"]+)"\."([^"]+)"')
@@ -150,11 +180,15 @@ class Limit:
         self.seconds, self.interrupt = seconds, interrupt
 
     def guard(self, fn: Callable[[], Any]) -> Any:
-        fired = threading.Event()
+        lock = threading.Lock()
+        state = {"done": False, "fired": False}
 
         def fire() -> None:
-            fired.set()
-            self.interrupt()
+            with lock:
+                if state["done"]:
+                    return
+                state["fired"] = True
+                self.interrupt()
 
         timer = threading.Timer(self.seconds, fire)
         timer.daemon = True
@@ -162,10 +196,12 @@ class Limit:
         try:
             return fn()
         except Exception as exc:
-            if fired.is_set():
+            if state["fired"] or is_timeout_error(exc):
                 raise TimeoutError(f"time-out after {self.seconds:g} s") from exc
             raise
         finally:
+            with lock:
+                state["done"] = True
             timer.cancel()
 
 
@@ -375,13 +411,14 @@ def build(
             ci_catalog = "ci_db"
         prod_catalogs: list[str] = []
         pg_err = None
+        timeout_s = float(cfg.get("test_diff_timeout_s", DEFAULT_TIMEOUT_S))
         if dsn:
             try:
                 conn.execute("INSTALL postgres; LOAD postgres;")
-                conn.execute(f"ATTACH {lit(dsn)} AS prod_pg (TYPE POSTGRES, READ_ONLY)")
+                conn.execute(f"ATTACH {lit(with_statement_timeout(dsn, timeout_s))} AS prod_pg (TYPE POSTGRES, READ_ONLY)")
                 prod_catalogs.append("prod_pg")
             except Exception as exc:  # noqa: BLE001
-                pg_err = scrub_dsn(str(exc), dsn)
+                pg_err = scrub_dsn(scrub_dsn(str(exc), dsn), with_statement_timeout(dsn, timeout_s))
         if prod_duckdb_path and Path(prod_duckdb_path).exists():
             conn.execute(f"ATTACH {lit(str(prod_duckdb_path))} AS prod_cache (READ_ONLY)")
             prod_catalogs.append("prod_cache")
@@ -407,7 +444,7 @@ def build(
             row_limit=int(cfg.get("test_diff_row_limit", DEFAULT_ROW_LIMIT)),
             max_tests=int(cfg.get("test_diff_max_tests", DEFAULT_MAX_TESTS)),
             max_rows=int(cfg.get("test_diff_max_rows", DEFAULT_MAX_ROWS)),
-            timeout_s=float(cfg.get("test_diff_timeout_s", DEFAULT_TIMEOUT_S)), interrupt=conn.interrupt,
+            timeout_s=timeout_s, interrupt=conn.interrupt,
             old_prefix=str(cfg.get("test_diff_old_prefix", DEFAULT_OLD_PREFIX)),
         )
     except Exception as exc:  # noqa: BLE001
