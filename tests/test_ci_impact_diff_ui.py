@@ -960,3 +960,20 @@ def test_bare_name_hash_lands_on_the_first_test_with_that_name_not_on_the_first_
             b.close()
     finally:
         srv.shutdown()
+
+
+def test_hash_with_an_object_prototype_name_falls_back_to_the_first_test():
+    payload = demo.build_demo_payload()
+    first = payload["test_diffs"]["tests"][0]["name"]
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page()
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            for h in ("constructor", "__proto__"):
+                pg.goto(f"{url}/ci/test?pr=demo#{h}")
+                assert pg.locator("[data-testid=test-detail]").get_attribute("data-test") == first
+            b.close()
+    finally:
+        srv.shutdown()

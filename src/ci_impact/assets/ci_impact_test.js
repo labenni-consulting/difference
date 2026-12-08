@@ -121,7 +121,7 @@
       }
 
       // A bare test name (overview links) maps to the first key with that label; a key (sidebar, #hash) stays as is.
-      const resolve = name => labels[name] !== undefined ? name : (names.find(k => labels[k] === name) || name);
+      const resolve = name => Object.hasOwn(labels, name) ? name : (names.find(k => labels[k] === name) || name);
       function select(raw) {
         const name = resolve(raw);
         current = name;
@@ -148,7 +148,7 @@
       function fromLocation() {
         if (!onTestTab()) { tree.querySelectorAll('.sidenode').forEach(a => a.classList.remove('sel')); return; }
         const n = decodeURIComponent((location.hash || '').slice(1));
-        select(labels[resolve(n)] !== undefined ? n : names[0]);
+        select(Object.hasOwn(labels, resolve(n)) ? n : names[0]);
       }
       window.addEventListener('popstate', fromLocation);
       window.addEventListener('hashchange', fromLocation);
