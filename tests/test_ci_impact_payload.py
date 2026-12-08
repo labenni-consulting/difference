@@ -881,6 +881,28 @@ def test_pilot_only_removed_switched_off_test_follows_the_tag_of_the_model_it_re
     assert p["impact_models"] == []
 
 
+def test_pilot_only_open_page_lists_removed_tests_on_non_pilot_models_too(tmp_path, monkeypatch):
+    _pilot_cfg(monkeypatch)
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+    gone = "test.vantilburg_dwh.assert_plain_gone"
+
+    def edit(b, c):
+        pilot_uid = _add_model(b, "pilot_a", tags=["pr_impact_pilot"])
+        _add_model(c, "pilot_a", tags=["pr_impact_pilot"])
+        c["nodes"][pilot_uid]["checksum"]["checksum"] = "edited"
+        b["nodes"][gone] = {
+            "name": "assert_plain_gone", "resource_type": "test", "package_name": "vantilburg_dwh",
+            "checksum": {"name": "sha256", "checksum": "t1"}, "depends_on": {"nodes": [DIM_UID]},
+        }
+
+    _edit_both(base, cur, edit)
+    p = _build_paths(base, cur)
+    assert p is not None
+    assert "pilot_a" in p["impact_models"]
+    # dim_fixture is not a pilot model; once the page is open every removal is listed.
+    assert p["removed_tests"] == ["assert_plain_gone"]
+
+
 def test_same_named_switched_off_package_model_does_not_turn_a_deletion_into_switched_off(tmp_path):
     base, cur = _test_only_manifests(tmp_path, add_test=False)
 
