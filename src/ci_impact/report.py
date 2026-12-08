@@ -87,9 +87,14 @@ def _markdown_incremental_gate_section(gate: dict | None) -> list[str]:
 TEST_LIST_CAP = 50
 
 
-def _capped_names(names: list[str], cap: int = TEST_LIST_CAP) -> list[str]:
-    """Bullet list of test names, cut at ``cap`` so a large PR stays under GitHub's comment limit."""
-    lines = [f"- `{name}`" for name in names[:cap]]
+def _capped_names(
+    names: list[str], cap: int = TEST_LIST_CAP, notes: dict[str, str] | None = None
+) -> list[str]:
+    """Bullet list of names, cut at ``cap`` so a large PR stays under GitHub's comment limit.
+
+    ``notes`` adds a suffix after a name's code span.
+    """
+    lines = [f"- `{name}`{(notes or {}).get(name, '')}" for name in names[:cap]]
     if len(names) > cap:
         lines.append(f"- … and {len(names) - cap} more")
     return lines
@@ -153,6 +158,17 @@ def _markdown_from_payload(payload: dict) -> str:
     if removed_tests:
         lines.extend(["", "**Removed tests**", ""])
         lines.extend(_capped_names(removed_tests))
+    removed_models = payload.get("removed_models") or []
+    if removed_models:
+        lines.extend(["", "**Removed models**", ""])
+        notes = {
+            r["name"]: (
+                " (was already switched off)" if r.get("was_disabled")
+                else " (switched off)" if r.get("now_disabled") else ""
+            )
+            for r in removed_models
+        }
+        lines.extend(_capped_names(list(notes), notes=notes))
     if downstream:
         heading = (
             "**Models read by the changed tests**"
@@ -367,6 +383,7 @@ def build_report(
     force: bool,
     run_results_path: Path | None = None,
     prod_baseline_manifest: Path | None = None,
+    tests_manifest: Path | None = None,
 ) -> tuple[str, dict] | None:
     payload = build_impact_payload(
         pr_number=pr_number,
@@ -376,6 +393,7 @@ def build_report(
         force=force,
         run_results_path=run_results_path,
         prod_baseline_manifest=prod_baseline_manifest,
+        tests_manifest=tests_manifest,
     )
     if not payload:
         return None
@@ -413,6 +431,15 @@ def main() -> int:
         type=Path,
         default=Path("/dbt/target/run_results.json"),
         help="dbt run_results.json from slim-CI (for test pass/fail)",
+    )
+    parser.add_argument(
+        "--tests-manifest",
+        type=Path,
+        default=None,
+        help=(
+            "Manifest from `dbt compile` of the changed tests (plus their base-branch copies "
+            "named ci_old__<test> by default, config test_diff_old_prefix); gives each changed test its own page with a result diff"
+        ),
     )
     parser.add_argument(
         "--output",
@@ -456,6 +483,7 @@ def main() -> int:
             force=args.force,
             run_results_path=args.run_results,
             prod_baseline_manifest=args.prod_baseline_manifest,
+            tests_manifest=args.tests_manifest,
         )
     except FileNotFoundError as exc:
         print(f"WARNING: {exc}", file=sys.stderr)

@@ -92,7 +92,7 @@ def evaluate_api_consumer_gate(
         raise FileNotFoundError(f"current manifest not found: {current_path}")
     current = load_manifest(current_path)
 
-    removed = {r["name"] for r in removed_models(baseline, current)}
+    removed = {r["name"] for r in removed_models(baseline, current) if not r.get("was_disabled")}
     api_deps = _exposure_depends_on(current) | _exposure_depends_on(baseline)
     if exposure_yaml is not None:
         api_deps |= _depends_on_from_exposure_yaml(exposure_yaml)

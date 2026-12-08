@@ -11,7 +11,7 @@
       const k = m => (m.sampled && m.sampled.keep_one_in) || 1;
       const est = (m, n) => n === null || n === undefined ? '—' : (k(m) > 1 ? '≈' : '') + fmt(n * k(m));
       const impact = m => ((m.rows_changed || 0) + (m.rows_added || 0) + (m.rows_removed || 0)) * k(m);
-      const state = { trans: null, model: null, kinds: new Set(['changed', 'added', 'removed']), column: null, q: '', all: true, fullCode: false };
+      const state = { trans: null, model: null, kinds: new Set(['changed', 'added', 'removed']), column: null, q: '', cols: 'modified', fullCode: false };
 
       if (!dd.enabled) {
         document.getElementById('diff-layout').hidden = true;
@@ -62,7 +62,7 @@
         return '<td' + attr + '><span class="ddold">' + cellVal(x.old) + '</span><span class="ddarrow">→</span><span class="ddnew">' + cellVal(x.new) + '</span></td>';
       }
 
-      function renderRowTr(r, cols, sameCols, withOther) {
+      function renderRowTr(r, cols, sameCols, withOther, schemaCols) {
         const keyHtml = '<code>' + esc(r.key) + '</code>';
         const keyCell = r.kind === 'added' ? '<span class="ddnew">' + keyHtml + '</span>' : (r.kind === 'removed' ? '<span class="ddold">' + keyHtml + '</span>' : keyHtml);
         const hotCells = cols.map(c => r.cells[c] ? renderDiffCell(r.cells[c], r.kind, '') : '<td class="ddmute">·</td>').join('');
@@ -73,7 +73,8 @@
         }).join('');
         const other = withOther ? '<td class="ddother">' + (r.kind === 'changed' ? '' : Object.entries(r.cells).filter(([c]) => !cols.includes(c))
           .map(([c, x]) => esc(c) + ' ' + esc(r.kind === 'added' ? x.new : x.old)).join(' · ')) + '</td>' : '';
-        return '<tr class="ddrow ' + r.kind + '" data-kind="' + r.kind + '"><td>' + keyCell + '</td>' + hotCells + sameCells + other + '</tr>';
+        const schemaCells = schemaCols.map(() => '<td class="ddmute" title="column exists on one side only — no value to compare">·</td>').join('');
+        return '<tr class="ddrow ' + r.kind + '" data-kind="' + r.kind + '"><td>' + keyCell + '</td>' + hotCells + schemaCells + sameCells + other + '</tr>';
       }
 
       function rowsHtml(m) {
@@ -82,24 +83,31 @@
         const vis = all.filter(r => state.kinds.has(r.kind) && rowMatchesQuery(r, q) &&
           (!state.column || (r.kind === 'changed' && state.column in r.cells)) &&
           (!state.trans || (r.kind === 'changed' && r.cells[state.trans.col] && same(r.cells[state.trans.col].old, state.trans.old) && same(r.cells[state.trans.col].new, state.trans.new))));
-        const hot = (m.columns || []).filter(c => c.status === 'changed' || c.status === 'added').map(c => c.name);
-        const matchedCols = (state.column ? [state.column] : hot).filter(c => vis.some(r => c in r.cells));
-        const cols = state.all ? matchedCols : matchedCols.slice(0, 6);
-        const sameCols = state.all ? (m.columns || []).filter(c => c.status === 'same' && !cols.includes(c.name) && vis.some(r => (r.same && c.name in r.same) || (r.cells && c.name in r.cells))).map(c => c.name) : [];
-        const withOther = !state.all && !state.column && vis.some(r => r.kind !== 'changed');
+        // Modified: every column that changed, was added or was removed. All: those plus the unchanged ones.
+        const allCols = state.cols === 'all';
+        const colStatus = Object.fromEntries((m.columns || []).map(c => [c.name, c.status]));
+        const hot = (m.columns || []).filter(c => ['changed', 'added', 'removed'].includes(c.status)).map(c => c.name);
+        const cols = (state.column ? [state.column] : hot).filter(c => vis.some(r => c in r.cells));
+        // An added or removed column has no value on the other side, so sample rows carry no cell for it.
+        const schemaCols = state.column ? [] : hot.filter(c => !cols.includes(c) && colStatus[c] !== 'changed');
+        const sameCols = allCols ? (m.columns || []).filter(c => c.status === 'same' && !cols.includes(c.name) && vis.some(r => (r.same && c.name in r.same) || (r.cells && c.name in r.cells))).map(c => c.name) : [];
+        const withOther = !allCols && !state.column && vis.some(r => r.kind !== 'changed' && Object.keys(r.cells).some(c => !cols.includes(c)));
         const tot = { changed: m.rows_changed, added: m.rows_added, removed: m.rows_removed };
         let h = aiBox(m.ai_rows_summary, 'diff-rows-ai', 'AI-uitleg');
         if (!all.length && m.status === 'new') return h + '<p class="muted">New model in this build — ' + fmt(m.rows_ci) + ' rows.</p>';
         h += '<div class="ddfilters" role="group" aria-label="Row filters">' +
           ['changed', 'added', 'removed'].map(k => '<label class="ddchip ' + k + '"><input type="checkbox" data-kind="' + k + '"' + (state.kinds.has(k) ? ' checked' : '') + '> ' + k + ' <b>' + fmt(tot[k]) + '</b></label>').join('') +
           '<input type="search" id="dd-search" placeholder="Search keys and values, or column:value" value="' + esc(state.q) + '" aria-label="Search rows">' +
-          '<label class="ddchip' + (state.all ? ' on' : '') + '"><input type="checkbox" id="dd-all"' + (state.all ? ' checked' : '') + '> show all columns</label>' +
+          '<span class="ddseg" role="radiogroup" aria-label="Columns" data-testid="diff-cols-toggle">' +
+          [['modified', 'show modified columns'], ['all', 'show all columns']].map(([v, l]) =>
+            '<label class="ddchip' + (state.cols === v ? ' on' : '') + '"><input type="radio" name="dd-cols" value="' + v + '"' + (state.cols === v ? ' checked' : '') + '> ' + l + '</label>').join('') + '</span>' +
           (state.column ? '<button type="button" class="ddchip on" id="dd-clear-col">' + esc(state.column) + (state.trans ? ' ' + esc(state.trans.label) : '') + ' ✕</button>' : '') + '</div>';
         if (!all.length) return h + '<p class="muted">No sample rows.</p>';
         h += '<div class="dd-scroll rows"><table class="ddrows" data-testid="diff-rows"><thead><tr><th>' + esc(m.key || 'key') + '</th>' +
-          cols.map(c => '<th><code>' + esc(c) + '</code></th>').join('') + sameCols.map(c => '<th class="ddsamecol"><code>' + esc(c) + '</code></th>').join('') + (withOther ? '<th>other columns</th>' : '') + '</tr></thead><tbody>';
-        h += vis.map(r => renderRowTr(r, cols, sameCols, withOther)).join('');
-        if (!vis.length) h += '<tr><td colspan="' + (cols.length + 2) + '" class="muted">No rows match.</td></tr>';
+          cols.map(c => '<th><code>' + esc(c) + '</code>' + (colStatus[c] === 'added' ? ' <span class="chip new">new column</span>' : colStatus[c] === 'removed' ? ' <span class="chip red">dropped</span>' : '') + '</th>').join('') +
+          schemaCols.map(c => '<th class="ddschemacol"><code>' + esc(c) + '</code> <span class="chip ' + (colStatus[c] === 'removed' ? 'red">dropped' : 'new">new column') + '</span></th>').join('') + sameCols.map(c => '<th class="ddsamecol"><code>' + esc(c) + '</code></th>').join('') + (withOther ? '<th>other columns</th>' : '') + '</tr></thead><tbody>';
+        h += vis.map(r => renderRowTr(r, cols, sameCols, withOther, schemaCols)).join('');
+        if (!vis.length) h += '<tr><td colspan="' + (cols.length + schemaCols.length + sameCols.length + 1 + (withOther ? 1 : 0)) + '" class="muted">No rows match.</td></tr>';
         h += '</tbody></table></div>';
         const total = (m.rows_changed || 0) + (m.rows_added || 0) + (m.rows_removed || 0);
         if (total > all.length) h += '<p class="muted ddnote">First ' + fmt(all.length) + ' of ' + fmt(total) + ' differing rows, by key.</p>';
@@ -343,7 +351,7 @@
       });
       mainEl.addEventListener('change', e => {
         if (e.target.id === 'dd-fullcode') { state.fullCode = e.target.checked; renderMain(); return; }
-        if (e.target.id === 'dd-all') { state.all = e.target.checked; renderMain(); return; }
+        if (e.target.name === 'dd-cols') { state.cols = e.target.value; renderMain(); return; }
         const k = e.target.dataset && e.target.dataset.kind;
         if (!k) return;
         e.target.checked ? state.kinds.add(k) : state.kinds.delete(k);

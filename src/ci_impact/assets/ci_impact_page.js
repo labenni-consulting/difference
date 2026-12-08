@@ -5,6 +5,7 @@
       parity: '/ci/parity',
       lineage: '/ci/lineage',
       columns: '/ci/columns',
+      test: '/ci/test',
     };
     const PATH_TABS = Object.fromEntries(
       Object.entries(TAB_PATHS).map(([tab, path]) => [path, tab])
@@ -135,10 +136,15 @@
       };
       // Three groups by what the data diff found; models it did not compare get a fourth only when there are any.
       const groupOf = n => ({ changed: 'changed', new: 'changed', error: 'not built', identical: 'identical', skipped: 'identical' }[modelState(n).cls] || 'not compared');
-      el.innerHTML = ['changed', 'identical', 'not built', 'not compared'].map(g => {
+      // Models the PR deletes or switches off: no table on the CI side, so no data diff to open.
+      const gone = data.removed_models || [];
+      const goneNode = r => '<div class="sidenode" data-removed="' + esc(r.name) + '"><i class="dot removed"></i><span><code>' + esc(r.name).replace(/_/g, '_<wbr>') +
+        '</code><small>' + (r.now_disabled ? 'switched off' : r.was_disabled ? 'deleted · was already switched off' : 'deleted') + '</small></span></div>';
+      const goneHtml = gone.length ? '<div class="side-group" data-group="removed"><span>removed</span><b>' + gone.length + '</b></div>' + gone.map(goneNode).join('') : '';
+      el.innerHTML = (['changed', 'identical', 'not built', 'not compared'].map(g => {
         const ns = list.filter(n => groupOf(n) === g);
         return ns.length ? '<div class="side-group" data-group="' + g + '"><span>' + g + '</span><b>' + ns.length + '</b></div>' + ns.map(node).join('') : '';
-      }).join('') || '<p class="muted" style="padding:0 0.7rem">No models.</p>';
+      }).join('') + goneHtml) || '<p class="muted" style="padding:0 0.7rem">No models.</p>';
     })();
     window.ciMarkSelected = name => document.querySelectorAll('#diff-tree .sidenode').forEach(a => a.classList.toggle('sel', a.dataset.open === name));
 
@@ -253,15 +259,15 @@
       const el = document.getElementById('overview-results');
       const ciRows = Object.fromEntries(rowStats.map(r => [r.model, r.ci_rows]));
       const excluded = new Set(data.ci_excluded_modified || []);
-      const changedTests = data.modified_tests || [];
+      const changedTests = [...new Set(data.modified_tests || [])];
       const testsHtml = changedTests.length
-        ? '<p data-testid="changed-tests">Changed tests: ' + changedTests.map(t => '<code>' + esc(t) + '</code>').join(', ') + '</p>'
+        ? '<p data-testid="changed-tests">Changed tests: ' + changedTests.map(t => '<a href="' + tabUrl('test', encodeURIComponent(t)) + '" data-open-test="' + esc(t) + '"><code>' + esc(t) + '</code></a>').join(', ') + '</p>'
         : '';
       const removedTests = data.removed_tests || [];
       const removedHtml = removedTests.length
         ? '<p data-testid="removed-tests">Removed tests: ' + removedTests.map(t => '<code>' + esc(t) + '</code>').join(', ') + '</p>'
         : '';
-      if (!modelNames.length) { el.innerHTML = testsHtml + removedHtml + '<p class="muted">No models in this report.</p>'; return; }
+      if (!modelNames.length) { el.innerHTML = testsHtml + removedHtml + '<p class="muted">' + (removedTests.length || (data.removed_models || []).length ? 'No models changed or compared.' : 'No models in this report.') + '</p>'; return; }
       const order = { error: 0, changed: 1, new: 2, identical: 3, skipped: 4, unknown: 5 };
       const sorted = [...modelNames].sort((a, b) => (order[modelState(a).cls] - order[modelState(b).cls]) || a.localeCompare(b));
       el.innerHTML = testsHtml + removedHtml + '<table data-testid="overview-results"><thead><tr><th>model</th><th>status</th><th>rows (build)</th><th>differs</th><th>columns</th></tr></thead><tbody>' + sorted.map(n => {
@@ -375,7 +381,8 @@
     if (removed.length) {
       removedCard.hidden = false;
       document.getElementById('removed-root').innerHTML = removed.map(r =>
-        '<div class="change-block"><code><strong>' + esc(r.name) + '</strong></code> <span class="badge badge-del">removed</span>'
+        '<div class="change-block"><code><strong>' + esc(r.name) + '</strong></code> <span class="badge badge-del">' + (r.now_disabled ? 'switched off' : 'removed') + '</span>'
+        + (r.was_disabled ? ' <span class="muted">was already switched off (<code>enabled=false</code>): nothing built it</span>' : '')
         + ((r.former_children || []).length ? '<div class="muted">was feeding: ' + r.former_children.map(c => '<code>' + esc(c) + '</code>').join(', ') + '</div>' : '<div class="muted">no downstream children</div>')
         + '</div>'
       ).join('');

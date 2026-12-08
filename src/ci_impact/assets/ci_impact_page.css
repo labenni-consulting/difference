@@ -293,6 +293,7 @@ a.sidenode:hover { background: #26385a; } .sidenode.sel { background: #2a3d63; c
 .sidenode small { display: block; color: #8f9db3; font-size: 0.72rem; }
 .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; margin-top: 0.35rem; background: #8b95a5; }
 .dot.changed { background: #e08a00; } .dot.identical { background: #4f9a63; } .dot.new { background: #3b7fb5; } .dot.error { background: #d64545; }
+.dot.removed { background: transparent; border: 1.5px solid #d64545; }
 .dot.skipped, .dot.unknown { background: transparent; border: 1.5px solid #8b95a5; }
 main { max-width: 1280px; min-width: 0; }
 @media (max-width: 860px) { .app { grid-template-columns: 1fr; } .side { position: static; height: auto; } }
@@ -359,3 +360,11 @@ td a { color: var(--navy); text-decoration: none; } td a:hover { text-decoration
 .dd-ai p { margin: 0; color: var(--navy); }
 .dd-ai code, .ddcol-ai code { background: rgba(27, 42, 65, 0.06); padding: 0.05rem 0.3rem; border-radius: 3px; font-size: 0.85em; }
 .ddcol-ai { font-size: 0.85rem; color: #2b3c55; margin: 0.2rem 0 0.25rem; line-height: 1.4; }
+
+/* ── Column switch + test pages ────────────────────────────────── */
+.ddseg { display: inline-flex; gap: 0.3rem; } .ddseg input { margin: 0 0.25rem 0 0; }
+.ddschemacol .chip { font-size: 0.68rem; }
+#test-tree { display: flex; flex-direction: column; gap: 0.1rem; }
+.td-cmp { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1rem; }
+.td-cmp h4 { margin: 0 0 0.4rem; font-size: 0.85rem; }
+.td-note { margin: 0.2rem 0 0.6rem; }

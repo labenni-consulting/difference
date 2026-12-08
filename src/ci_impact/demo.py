@@ -18,6 +18,7 @@ import threading
 from pathlib import Path
 
 from . import datadiff as D
+from . import testdiff as T
 from .enrich_ai import apply_ai_results
 from .render import render_page
 
@@ -200,6 +201,36 @@ DEMO_AI = [
 ]
 
 
+DEMO_TEST = "assert_item_price_in_range"
+DEMO_TEST_NEW = """select item_no, artikelgroep_name, unit_price
+from "memory"."ci"."dim_item"
+where unit_price > 55 or unit_price is null"""
+DEMO_TEST_OLD = """select item_no, artikelgroep_name, unit_price
+from "memory"."ci"."dim_item"
+where unit_price > 58"""
+DEMO_TEST_DIFF = """@@ -1,3 +1,3 @@
+ select item_no, artikelgroep_name, unit_price
+ from {{ ref('dim_item') }}
+-where unit_price > 58
++where unit_price > 55 or unit_price is null"""
+
+
+def _demo_test_diffs(run, exists) -> dict:
+    uid = f"test.demo.{DEMO_TEST}"
+    tests_manifest = {"nodes": {
+        uid: {"name": DEMO_TEST, "original_file_path": f"tests/{DEMO_TEST}.sql", "compiled_code": DEMO_TEST_NEW,
+              "config": {"severity": "error"}, "depends_on": {"nodes": ["model.demo.dim_item"]}},
+        f"test.demo.ci_old__{DEMO_TEST}": {"name": f"ci_old__{DEMO_TEST}", "compiled_code": DEMO_TEST_OLD},
+    }}
+    current = {"nodes": {"model.demo.dim_item": {"name": "dim_item", "relation_name": '"memory"."ci"."dim_item"'}}}
+    prod = {"nodes": {"model.demo.dim_item": {"name": "dim_item", "relation_name": '"memory"."prod"."dim_item"'}}}
+    return T.build_test_diffs(
+        run, test_uids=[uid], tests_manifest=tests_manifest, current=current, prod_baseline=prod,
+        exists=exists, ci_catalog="memory", prod_catalogs=["memory"], row_limit=40,
+        sql_diff_for=lambda _p: "--- a\n+++ b\n" + DEMO_TEST_DIFF,
+    )
+
+
 def build_demo_payload() -> dict:
     import duckdb
 
@@ -260,6 +291,15 @@ def build_demo_payload() -> dict:
         for r in block["models"]
     ]
     payload["datadiff"] = block
+
+    def exists(cat, schema, table):
+        return bool(run(f"select 1 from information_schema.tables where table_catalog = '{cat}' "
+                        f"and table_schema = '{schema}' and table_name = '{table}'"))
+
+    payload["test_diffs"] = _demo_test_diffs(run, exists)
+    payload["modified_tests"] = [DEMO_TEST]
+    payload["removed_tests"] = ["assert_old_stock_total"]
+    payload["removed_models"] = [{"name": "fct_stock_legacy", "former_children": ["rpt_stock_legacy"]}]
     payload["pr_url"] = ""
     payload["primary_lineage_url"] = payload["lineage_subgraph_url"] = "about:blank"
     return payload

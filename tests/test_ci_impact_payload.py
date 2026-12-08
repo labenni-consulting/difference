@@ -370,6 +370,35 @@ def test_pilot_only_mixed_pr_test_read_tagged_model_does_not_fan_out(tmp_path, m
     assert "exp_other_fixture" not in p["incremental_full_refresh_gate"]["consumer_downstream"]
 
 
+def test_pilot_only_keeps_only_changed_tests_on_models_in_the_view(tmp_path, monkeypatch):
+    import ci_impact.payload as payload_mod
+
+    base, cur = _test_only_manifests(tmp_path, add_test=True)
+    pilot_uid = "model.vantilburg_dwh.pilot_a"
+
+    def edit(b, c):
+        for m in (b, c):
+            _add_model(m, "pilot_a", tags=["pr_impact_pilot"])
+        c["nodes"][pilot_uid]["checksum"]["checksum"] = "edited"
+        c["nodes"]["test.vantilburg_dwh.assert_pilot_a_ok"] = {
+            "name": "assert_pilot_a_ok", "resource_type": "test", "package_name": "vantilburg_dwh",
+            "checksum": {"name": "sha256", "checksum": "t2"}, "depends_on": {"nodes": [pilot_uid]},
+        }
+
+    _edit_both(base, cur, edit)
+    monkeypatch.setattr(
+        payload_mod, "load_config", lambda: {"pilot_only": True, "pilot_tag": "pr_impact_pilot"}
+    )
+    p = _build_paths(base, cur)
+    assert p is not None
+    # assert_dim_fixture_reconciles reads the untagged dim_fixture, which is not in the pilot view.
+    assert p["modified_tests"] == ["assert_pilot_a_ok"]
+    forced = L.build_impact_payload(
+        pr_number="999", baseline_manifest=base, current_manifest=cur, pg_dsn=None, force=True
+    )
+    assert forced["modified_tests"] == ["assert_dim_fixture_reconciles", "assert_pilot_a_ok"]
+
+
 def test_pilot_only_seed_prefers_tagged_modified_models(tmp_path, monkeypatch):
     """Pilot closure grows from the tagged *modified* models, not every tagged one in reach."""
     import ci_impact.payload as payload_mod
@@ -460,7 +489,8 @@ def test_deleted_test_gets_payload_and_markdown(tmp_path):
     assert "**Models read by the changed tests**" in md
 
 
-def test_deleted_test_on_deleted_model_gives_no_payload(tmp_path):
+def test_deleted_test_on_deleted_model_still_gets_a_page(tmp_path):
+    """No model is left to show, but the page still lists what the PR deletes."""
     base, cur = _test_only_manifests(tmp_path, add_test=True)
 
     def edit(b, c):
@@ -468,7 +498,10 @@ def test_deleted_test_on_deleted_model_gives_no_payload(tmp_path):
         b["nodes"][TEST_UID]["depends_on"] = {"nodes": ["model.vantilburg_dwh.gone"]}
 
     _edit_both(base, cur, edit)
-    assert _build_paths(base, cur) is None
+    p = _build_paths(base, cur)
+    assert p is not None
+    assert p["removed_tests"] == ["assert_dim_fixture_reconciles"]
+    assert p["impact_models"] == []
 
 
 def test_generic_test_config_change_is_detected(tmp_path):
@@ -603,3 +636,318 @@ def test_unit_test_from_dependency_package_is_ignored(tmp_path):
         ),
     )
     assert _build_paths(base, cur) is None
+
+
+def test_test_diffs_without_tests_manifest_says_why(tmp_path):
+    base, cur = _test_only_manifests(tmp_path, add_test=True)
+    p = L.build_impact_payload(
+        pr_number="999", baseline_manifest=base, current_manifest=cur, pg_dsn=None, force=False
+    )
+    assert p["test_diffs"] == {
+        "enabled": False, "reason": "no compiled tests manifest (--tests-manifest)", "tests": [],
+    }
+
+
+def test_test_diffs_none_when_no_test_changed():
+    from ci_impact.payload import _build_test_diffs
+
+    assert _build_test_diffs(
+        modified_tests=set(), tests_manifest=None, current={}, prod_baseline={}, cfg={}, pg_dsn=None,
+        duckdb_path=None, prod_duckdb_path=None, base_ref="origin/main", root=".",
+    ) is None
+
+
+def test_test_diffs_run_with_tests_manifest(tmp_path, monkeypatch):
+    import ci_impact.testdiff as td
+
+    base, cur = _test_only_manifests(tmp_path, add_test=True)
+    tm = tmp_path / "tests_manifest.json"
+    tm.write_text(json.dumps({"nodes": {}}))
+    seen = {}
+
+    def fake_build(**kw):
+        seen.update(kw)
+        return {"enabled": True, "reason": None, "tests": [{"name": "x"}]}
+
+    monkeypatch.setattr(td, "build", fake_build)
+    p = L.build_impact_payload(
+        pr_number="999", baseline_manifest=base, current_manifest=cur, pg_dsn=None, force=False,
+        tests_manifest=tm,
+    )
+    assert p["test_diffs"]["tests"] == [{"name": "x"}]
+    assert seen["test_uids"] == [TEST_UID]
+    assert seen["tests_manifest"] == {"nodes": {}}
+
+
+def test_build_report_passes_tests_manifest_to_payload(monkeypatch, tmp_path):
+    from ci_impact import report as R
+
+    seen = {}
+    monkeypatch.setattr(R, "build_impact_payload", lambda **kw: seen.update(kw))
+    tm = tmp_path / "tm.json"
+    R.build_report(
+        pr_number="1", baseline_manifest=tmp_path / "b.json", current_manifest=tmp_path / "c.json",
+        pg_dsn=None, force=False, tests_manifest=tm,
+    )
+    assert seen["tests_manifest"] == tm
+
+
+def test_test_diffs_sql_diff_comes_from_git_diff_for_path(tmp_path, monkeypatch):
+    import ci_impact.payload as P
+    import ci_impact.testdiff as td
+
+    base, cur = _test_only_manifests(tmp_path, add_test=True)
+    tm = tmp_path / "tests_manifest.json"
+    tm.write_text(json.dumps({"nodes": {}}))
+    seen = {}
+    monkeypatch.setattr(td, "build", lambda **kw: seen.update(kw) or {"enabled": True, "reason": None, "tests": []})
+    monkeypatch.setattr(P, "git_diff_for_path", lambda path, ref, root: f"diff:{path}:{ref}:{root}")
+    L.build_impact_payload(
+        pr_number="999", baseline_manifest=base, current_manifest=cur, pg_dsn=None, force=False, tests_manifest=tm,
+    )
+    out = seen["sql_diff_for"]("tests/x.sql")
+    assert out.startswith("diff:tests/x.sql:origin/main:")
+
+
+def test_test_diffs_gets_base_tests_and_modified_models(tmp_path, monkeypatch):
+    import ci_impact.testdiff as td
+
+    base, cur = _test_only_manifests(tmp_path, add_test=True)
+    tm = tmp_path / "tests_manifest.json"
+    tm.write_text(json.dumps({"nodes": {}}))
+    seen = {}
+    monkeypatch.setattr(td, "build", lambda **kw: seen.update(kw) or {"enabled": True, "reason": None, "tests": []})
+    L.build_impact_payload(
+        pr_number="999", baseline_manifest=base, current_manifest=cur, pg_dsn=None, force=False, tests_manifest=tm,
+    )
+    assert TEST_UID not in seen["base_test_uids"] and seen["modified_models"] == set()
+
+
+def test_test_diffs_gets_non_empty_modified_models_and_base_tests(tmp_path, monkeypatch):
+    import ci_impact.testdiff as td
+
+    base, cur = _test_only_manifests(tmp_path, add_test=True)
+    old_test = "test.vantilburg_dwh.assert_existing"
+
+    def edit(b, c):
+        for m in (b, c):
+            m["nodes"][old_test] = {
+                "name": "assert_existing", "resource_type": "test", "package_name": "vantilburg_dwh",
+                "original_file_path": "tests/assert_existing.sql", "checksum": {"name": "sha256", "checksum": "e1"},
+                "depends_on": {"nodes": [DIM_UID]},
+            }
+        c["nodes"][DIM_UID]["checksum"] = {"name": "sha256", "checksum": "changed"}
+
+    _edit_both(base, cur, edit)
+    tm = tmp_path / "tests_manifest.json"
+    tm.write_text(json.dumps({"nodes": {}}))
+    seen = {}
+    monkeypatch.setattr(td, "build", lambda **kw: seen.update(kw) or {"enabled": True, "reason": None, "tests": []})
+    L.build_impact_payload(
+        pr_number="999", baseline_manifest=base, current_manifest=cur, pg_dsn=None, force=False, tests_manifest=tm,
+    )
+    assert seen["modified_models"] == {DIM_UID}
+    assert seen["base_test_uids"] == {old_test}
+
+
+def _disabled(manifest: dict, uid: str, node: dict) -> None:
+    """dbt keeps an ``enabled=false`` node under ``disabled``, as a list, not under ``nodes``."""
+    manifest.setdefault("disabled", {})[uid] = [node]
+
+
+def test_deleted_model_that_was_already_switched_off_is_listed(tmp_path):
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+    off_uid = "model.vantilburg_dwh.fct_off"
+    reader_uid = "model.vantilburg_dwh.int_off_reader"
+
+    def edit(b, c):
+        _disabled(b, off_uid, {"name": "fct_off", "resource_type": "model", "package_name": "vantilburg_dwh", "refs": []})
+        _disabled(b, reader_uid, {
+            "name": "int_off_reader", "resource_type": "model", "package_name": "vantilburg_dwh",
+            "refs": [{"name": "fct_off", "package": None, "version": None}],
+        })
+        # Still switched off in the PR: not deleted, so not listed.
+        _disabled(b, "model.vantilburg_dwh.still_off", {"name": "still_off", "resource_type": "model", "package_name": "vantilburg_dwh"})
+        _disabled(c, "model.vantilburg_dwh.still_off", {"name": "still_off", "resource_type": "model", "package_name": "vantilburg_dwh"})
+        # A switched-off model from an installed package is not the PR's.
+        _disabled(b, "model.elementary.pkg_off", {"name": "pkg_off", "resource_type": "model", "package_name": "elementary"})
+
+    _edit_both(base, cur, edit)
+    p = _build_paths(base, cur)
+    assert p is not None
+    by = {r["name"]: r for r in p["removed_models"]}
+    assert set(by) == {"fct_off", "int_off_reader"}
+    assert by["fct_off"] == {"name": "fct_off", "former_children": ["int_off_reader"], "was_disabled": True}
+    # Nothing built them, so they do not raise the risk on their own.
+    assert "Removed model(s) that were already switched off: fct_off, int_off_reader" in p["risk"]["reasons"]
+    assert not any(r.startswith("Removed model(s): ") for r in p["risk"]["reasons"])
+    from ci_impact.report import build_report
+
+    md, _ = build_report(
+        pr_number="999", baseline_manifest=base, current_manifest=cur, pg_dsn=None, force=False
+    )
+    assert "**Removed models**" in md
+    assert "- `fct_off` (was already switched off)" in md
+
+
+def test_model_switched_off_by_the_pr_is_flagged(tmp_path):
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+
+    def edit(b, c):
+        node = c["nodes"].pop(DIM_UID)
+        _disabled(c, DIM_UID, node)
+        c.pop("child_map", None)
+
+    _edit_both(base, cur, edit)
+    p = _build_paths(base, cur)
+    assert p is not None
+    dim = next(r for r in p["removed_models"] if r["name"] == "dim_fixture")
+    assert dim.get("now_disabled") is True and not dim.get("was_disabled")
+
+
+def test_deleted_test_that_was_already_switched_off_is_listed(tmp_path):
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+    gone = "test.vantilburg_dwh.relationships_fct_off_x"
+    kept = "test.vantilburg_dwh.still_off_test"
+
+    def edit(b, c):
+        # It never ran, so even a dependency on a live model must not pull that model into the view.
+        _disabled(b, gone, {"name": "relationships_fct_off_x", "resource_type": "test", "package_name": "vantilburg_dwh",
+                            "depends_on": {"nodes": [DIM_UID]}, "refs": [{"name": "dim_fixture", "package": None, "version": None}]})
+        _disabled(b, kept, {"name": "still_off_test", "resource_type": "test", "package_name": "vantilburg_dwh"})
+        _disabled(c, kept, {"name": "still_off_test", "resource_type": "test", "package_name": "vantilburg_dwh"})
+
+    _edit_both(base, cur, edit)
+    p = _build_paths(base, cur)
+    assert p is not None
+    assert p["removed_tests"] == ["relationships_fct_off_x"]
+    assert p["impact_models"] == []
+
+
+PILOT = {"pilot_only": True, "pilot_tag": "pr_impact_pilot"}
+
+
+def _pilot_cfg(monkeypatch):
+    import ci_impact.payload as payload_mod
+
+    monkeypatch.setattr(payload_mod, "load_config", lambda: PILOT)
+
+
+def test_pilot_only_untagged_removal_gets_no_page(tmp_path, monkeypatch):
+    _pilot_cfg(monkeypatch)
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+    _edit_both(base, cur, lambda b, c: _add_model(b, "old_untagged"))
+    assert _build_paths(base, cur) is None
+
+
+def test_pilot_only_removal_of_switched_off_pilot_model_gets_a_page(tmp_path, monkeypatch):
+    _pilot_cfg(monkeypatch)
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+
+    def edit(b, c):
+        _disabled(b, "model.vantilburg_dwh.old_pilot", {
+            "name": "old_pilot", "resource_type": "model", "package_name": "vantilburg_dwh",
+            "config": {"tags": ["pr_impact_pilot"]},
+        })
+
+    _edit_both(base, cur, edit)
+    p = _build_paths(base, cur)
+    assert p is not None
+    assert [r["name"] for r in p["removed_models"]] == ["old_pilot"]
+
+
+def test_pilot_only_removed_switched_off_test_follows_the_tag_of_the_model_it_read(tmp_path, monkeypatch):
+    _pilot_cfg(monkeypatch)
+    gone = "test.vantilburg_dwh.relationships_off_x"
+
+    def build(tagged: bool):
+        sub = tmp_path / ("tagged" if tagged else "plain")
+        sub.mkdir()
+        base, cur = _test_only_manifests(sub, add_test=False)
+
+        def edit(b, c):
+            for m in (b, c):
+                m["nodes"][DIM_UID]["tags"] = ["pr_impact_pilot"] if tagged else []
+            _disabled(b, gone, {"name": "relationships_off_x", "resource_type": "test",
+                                "package_name": "vantilburg_dwh", "depends_on": {"nodes": []},
+                                "refs": [{"name": "dim_fixture", "package": None, "version": None}]})
+
+        _edit_both(base, cur, edit)
+        return _build_paths(base, cur)
+
+    assert build(tagged=False) is None
+    p = build(tagged=True)
+    assert p is not None and p["removed_tests"] == ["relationships_off_x"]
+    assert p["impact_models"] == []
+
+
+def test_pilot_only_open_page_lists_removed_tests_on_non_pilot_models_too(tmp_path, monkeypatch):
+    _pilot_cfg(monkeypatch)
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+    gone = "test.vantilburg_dwh.assert_plain_gone"
+
+    def edit(b, c):
+        pilot_uid = _add_model(b, "pilot_a", tags=["pr_impact_pilot"])
+        _add_model(c, "pilot_a", tags=["pr_impact_pilot"])
+        c["nodes"][pilot_uid]["checksum"]["checksum"] = "edited"
+        b["nodes"][gone] = {
+            "name": "assert_plain_gone", "resource_type": "test", "package_name": "vantilburg_dwh",
+            "checksum": {"name": "sha256", "checksum": "t1"}, "depends_on": {"nodes": [DIM_UID]},
+        }
+
+    _edit_both(base, cur, edit)
+    p = _build_paths(base, cur)
+    assert p is not None
+    assert "pilot_a" in p["impact_models"]
+    # dim_fixture is not a pilot model; once the page is open every removal is listed.
+    assert p["removed_tests"] == ["assert_plain_gone"]
+
+
+def test_same_named_switched_off_package_model_does_not_turn_a_deletion_into_switched_off(tmp_path):
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+
+    def edit(b, c):
+        _add_model(b, "stg_orders")
+        _disabled(c, "model.elementary.stg_orders", {"name": "stg_orders", "resource_type": "model", "package_name": "elementary"})
+
+    _edit_both(base, cur, edit)
+    p = _build_paths(base, cur)
+    assert p is not None
+    assert [r for r in p["removed_models"] if r["name"] == "stg_orders"] == [
+        {"name": "stg_orders", "former_children": []}
+    ]
+
+
+def test_package_model_that_reads_a_deleted_switched_off_model_is_not_its_child(tmp_path):
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+
+    def edit(b, c):
+        _disabled(b, "model.vantilburg_dwh.fct_x", {"name": "fct_x", "resource_type": "model", "package_name": "vantilburg_dwh", "refs": []})
+        _disabled(b, "model.elementary.pkg_reader", {
+            "name": "pkg_reader", "resource_type": "model", "package_name": "elementary",
+            "refs": [{"name": "fct_x", "package": None, "version": None}],
+        })
+
+    _edit_both(base, cur, edit)
+    p = _build_paths(base, cur)
+    assert p is not None
+    assert p["removed_models"] == [{"name": "fct_x", "former_children": [], "was_disabled": True}]
+
+
+def test_removed_models_list_in_the_comment_is_capped(tmp_path):
+    from ci_impact.report import TEST_LIST_CAP, build_report
+
+    base, cur = _test_only_manifests(tmp_path, add_test=False)
+    n = TEST_LIST_CAP + 10
+
+    def edit(b, c):
+        for i in range(n):
+            _disabled(b, f"model.vantilburg_dwh.m{i:03d}", {"name": f"m{i:03d}", "resource_type": "model", "package_name": "vantilburg_dwh", "refs": []})
+
+    _edit_both(base, cur, edit)
+    md, _ = build_report(
+        pr_number="999", baseline_manifest=base, current_manifest=cur, pg_dsn=None, force=False
+    )
+    section = md.split("**Removed models**")[1]
+    assert section.count("(was already switched off)") == TEST_LIST_CAP
+    assert "- … and 10 more" in section

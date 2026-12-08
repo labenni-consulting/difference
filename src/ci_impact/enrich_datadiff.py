@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(os.environ.get("CI_IMPACT_ROOT") or Path.cwd())
 
 from .datadiff import build_datadiff_payload, lit, volatile_columns
+from .testdiff import scrub_dsn
 from .keys import key_resolver
 from .manifest import _node_by_name, node_meta
 from .warehouse import fetch_rows
@@ -128,7 +129,7 @@ def _build_duckdb(
                 conn.execute(f"ATTACH {lit(dsn)} AS prod_pg (TYPE POSTGRES, READ_ONLY)")
                 prod_catalogs.append("prod_pg")
             except Exception as exc:  # noqa: BLE001
-                pg_err = str(exc)
+                pg_err = scrub_dsn(str(exc), dsn)
         if prod_duckdb_path and prod_duckdb_path.exists():
             conn.execute(f"ATTACH {lit(str(prod_duckdb_path))} AS prod_cache (READ_ONLY)")
             prod_catalogs.append("prod_cache")
@@ -161,7 +162,7 @@ def _build_duckdb(
             dialect="duckdb",
         )
     except Exception as exc:  # noqa: BLE001
-        return {"enabled": False, "reason": str(exc), "models": [], "skipped": []}
+        return {"enabled": False, "reason": scrub_dsn(str(exc), dsn), "models": [], "skipped": []}
     finally:
         conn.close()
 
@@ -204,7 +205,7 @@ def build(
         conn = psycopg2.connect(dsn)
         conn.autocommit = True
     except Exception as exc:  # noqa: BLE001
-        return {"enabled": False, "reason": str(exc), "models": [], "skipped": []}
+        return {"enabled": False, "reason": scrub_dsn(str(exc), dsn), "models": [], "skipped": []}
     try:
         def relation_for(name: str):
             ci = pg_schema_table(current, name, ci_prefix)

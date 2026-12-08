@@ -21,7 +21,7 @@ from .incremental_gate import build_incremental_full_refresh_gate
 from .manifest import (
     load_manifest, model_nodes, child_map, checksum_by_name, directly_modified,
     directly_modified_tests, models_under_removed_tests, models_under_tests,
-    removed_tests, test_display_name_of,
+    removed_tests, test_display_name_of, disabled_nodes, test_entry_of, _disabled_root_tests,
     closure, node_tags, node_consumers, unique_id_for_model,
     model_edges_in_dag, parent_models_in_dag, materialized_for_model, _node_by_name,
 )
@@ -31,7 +31,7 @@ from .warehouse import (
 from .analysis import (
     column_lineage_for_model, column_changes_for_model, tests_for_closure,
     contract_changes_for_model, removed_models, exposures_impact, tested_columns,
-    build_status_from_run_results, git_diff_for_path,
+    build_status_from_run_results, git_diff_for_path, _ref_names,
     current_branch, current_commit_sha, current_worktree,
 )
 from .urls import (
@@ -97,9 +97,13 @@ def risk_verdict(
     if tests_payload.get("have_status") and tests_payload.get("failed"):
         level = "high"
         reasons.append(f"{tests_payload['failed']} check(s) failed")
-    if removed:
+    built = [r["name"] for r in removed if not r.get("was_disabled")]
+    if built:
         level = "high"
-        reasons.append("Removed model(s): " + ", ".join(r["name"] for r in removed))
+        reasons.append("Removed model(s): " + ", ".join(built))
+    off = [r["name"] for r in removed if r.get("was_disabled")]
+    if off:
+        reasons.append("Removed model(s) that were already switched off: " + ", ".join(off))
     if exposures:
         level = "medium" if level == "low" else level
         reasons.append(f"{len(exposures)} Power BI exposure(s) downstream")
@@ -131,6 +135,88 @@ def risk_verdict(
     return {"level": level, "reasons": reasons or ["No high-risk signals detected."]}
 
 
+def _build_test_diffs(
+    *,
+    modified_tests: set[str],
+    tests_manifest: Path | None,
+    current: dict[str, Any],
+    prod_baseline: dict[str, Any],
+    cfg: dict[str, Any],
+    pg_dsn: str | None,
+    duckdb_path: str | Path | None,
+    prod_duckdb_path: str | Path | None,
+    base_ref: str,
+    root: str,
+    modified_models: set[str] | None = None,
+    base_test_uids: set[str] | None = None,
+) -> dict[str, Any] | None:
+    """Result diff per changed test; ``None`` when the PR changes no test."""
+    if not modified_tests:
+        return None
+    try:
+        from .testdiff import build as build_testdiff
+
+        manifest = json.loads(Path(tests_manifest).read_text()) if tests_manifest and Path(tests_manifest).exists() else None
+    except Exception as exc:  # noqa: BLE001
+        return {"enabled": False, "reason": str(exc), "tests": []}
+    if manifest is None:
+        return {"enabled": False, "reason": "no compiled tests manifest (--tests-manifest)", "tests": []}
+    return build_testdiff(
+        test_uids=sorted(modified_tests),
+        tests_manifest=manifest,
+        current=current,
+        prod_baseline=prod_baseline,
+        cfg=cfg,
+        dsn=pg_dsn,
+        duckdb_path=Path(duckdb_path) if duckdb_path else None,
+        prod_duckdb_path=Path(prod_duckdb_path) if prod_duckdb_path else None,
+        sql_diff_for=lambda path: git_diff_for_path(path, base_ref, root),
+        modified_models=modified_models,
+        base_test_uids=base_test_uids,
+    )
+
+
+def _baseline_model_tags(baseline: dict[str, Any], name: str) -> set[str]:
+    """Tags of a baseline model by name, also when it was switched off (``disabled``)."""
+    out: set[str] = set()
+    nodes = [*model_nodes(baseline).values(), *disabled_nodes(baseline, ("model.",)).values()]
+    for n in nodes:
+        if n.get("name") == name:
+            out |= set(n.get("tags") or []) | set((n.get("config") or {}).get("tags") or [])
+    return out
+
+
+def _models_read_in_baseline(baseline: dict[str, Any], test_uid: str) -> set[str]:
+    """Names of the models a baseline test read, by dependency, by ref (switched-off tests
+    have no dependencies) or by unit-test ``model`` field."""
+    entry = test_entry_of(baseline, test_uid)
+    name_by_uid = {
+        uid: n.get("name")
+        for uid, n in {
+            **model_nodes(baseline), **disabled_nodes(baseline, ("model.",))
+        }.items()
+    }
+    names = {name_by_uid.get(d) for d in (entry.get("depends_on") or {}).get("nodes", [])}
+    names |= _ref_names(entry)
+    if isinstance(entry.get("model"), str):
+        names.add(entry["model"])
+    return {n for n in names if n}
+
+
+def _removal_opens_page(
+    baseline: dict[str, Any],
+    removed: list[dict[str, Any]],
+    gone_tests: set[str],
+    pilot_tag: str,
+) -> bool:
+    """Whether a removal lets a PR through the pilot gate: only when a removed model, or a
+    model a removed test read, carried the pilot tag in the baseline."""
+    names = {r["name"] for r in removed}
+    for uid in gone_tests:
+        names |= _models_read_in_baseline(baseline, uid)
+    return any(pilot_tag in _baseline_model_tags(baseline, n) for n in names)
+
+
 def build_impact_payload(
     *,
     pr_number: str,
@@ -142,6 +228,7 @@ def build_impact_payload(
     prod_baseline_manifest: Path | None = None,
     duckdb_path: str | Path | None = None,
     prod_duckdb_path: str | Path | None = None,
+    tests_manifest: Path | None = None,
 ) -> ImpactPayload | None:
     cfg = load_config()
     pilot_tag = cfg.get("pilot_tag", "pr_impact_pilot")
@@ -166,9 +253,15 @@ def build_impact_payload(
     # are in the impact view just because a changed test reads them add none.
     closure_models: set[str] = set()
     gone_tests = removed_tests(baseline, current)
+    # A test that was already switched off never ran, so it pulls no model into the view;
+    # it is still listed (and opens a page) as removed.
+    live_gone_tests = gone_tests - set(_disabled_root_tests(baseline))
     under_tests = models_under_tests(current, modified_tests) | models_under_removed_tests(
-        baseline, current, gone_tests
+        baseline, current, live_gone_tests
     )
+    # Deleting a model or test is worth a page even when nothing else changed.
+    removed = removed_models(baseline, current)
+    removes_something = bool(removed or gone_tests)
     if modified:
         closure_models = closure(current, modified, max_depth)
         impact_models = closure_models | under_tests
@@ -176,12 +269,14 @@ def build_impact_payload(
         # A test-only PR changes no data: the impact view is the models the
         # changed tests read, with their test results; no downstream closure.
         impact_models = under_tests
-        if not impact_models:
+        if not impact_models and not removes_something:
             return None
 
     if pilot_only and not force:
         tagged = {m for m in impact_models if pilot_tag in node_tags(current, m)}
-        if not tagged:
+        if not tagged and not _removal_opens_page(
+            baseline, removed, gone_tests, pilot_tag
+        ):
             return None
         if modified:
             # Seed from tagged models of the model closure only: a tagged model in
@@ -192,6 +287,9 @@ def build_impact_payload(
             impact_models = closure_models | (under_tests & tagged)
         else:
             impact_models = tagged
+        modified_tests = {
+            uid for uid in modified_tests if models_under_tests(current, {uid}) & impact_models
+        }
 
     # Impact view: modified + downstream closure, plus the models read by changed
     # tests; no upstream parents.
@@ -275,7 +373,6 @@ def build_impact_payload(
 
     tests_payload = tests_for_closure(current, impact_models | modified, run_results)
     exposures = exposures_impact(current, modified | closure_models)
-    removed = removed_models(baseline, current)
     incremental_gate = build_incremental_full_refresh_gate(
         models_payload,
         impact_models=closure_models | modified,
@@ -323,6 +420,23 @@ def build_impact_payload(
             )
         except Exception as exc:  # noqa: BLE001
             datadiff_payload = {"enabled": False, "reason": str(exc), "models": [], "skipped": []}
+
+    test_diffs = _build_test_diffs(
+        modified_tests=modified_tests,
+        tests_manifest=tests_manifest,
+        current=current,
+        prod_baseline=prod_baseline,
+        cfg=cfg,
+        pg_dsn=pg_dsn,
+        duckdb_path=resolved_duckdb,
+        prod_duckdb_path=resolved_prod_duckdb,
+        base_ref=base_ref,
+        root=root,
+        modified_models={
+            uid for uid, n in current.get("nodes", {}).items() if uid.startswith("model.") and n.get("name") in modified
+        },
+        base_test_uids={u for u in baseline.get("nodes", {}) if u.startswith("test.")},
+    )
 
     risk = risk_verdict(
         models_payload=models_payload,
@@ -376,5 +490,6 @@ def build_impact_payload(
         "pilot_tag": pilot_tag,
         "pilot_only": pilot_only,
         "datadiff": datadiff_payload,
+        "test_diffs": test_diffs,
         "incremental_full_refresh_gate": incremental_gate,
     }

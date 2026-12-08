@@ -49,7 +49,7 @@ def shot(page, name):
 
 def test_diff_tab_is_active_and_lists_changed_models_in_walk_order(page):
     assert page.locator("nav.tabs a[data-tab=diff]").get_attribute("class") == "active"
-    names = page.locator(".sidenode:is(:has(.dot.changed), :has(.dot.new)) code").all_inner_texts()
+    names = page.locator("#diff-tree .sidenode:is(:has(.dot.changed), :has(.dot.new)) code").all_inner_texts()
     assert names == ["dim_item", "mart_item_outlet", "fct_sales_line", "agg_sales_daily_group"]
     shot(page, "01-diff-default")
     assert not page.errors, page.errors
@@ -189,12 +189,12 @@ def test_inherited_model_explains_its_cause_and_jump_works(page):
 
 def test_rows_use_one_column_per_changed_field(page):
     page.click(".sidenode[data-open=fct_sales_line]")
-    page.uncheck("#dd-all")
     heads = page.locator("[data-testid=diff-rows] thead th").all_inner_texts()
     assert heads[:2] == ["line_id", "amt_net"] and "location_code" not in heads
     page.click(".sidenode[data-open=dim_item]")
     heads = page.locator("[data-testid=diff-rows] thead th").all_inner_texts()
-    assert heads == ["item_no", "artikelgroep_name", "unit_price", "other columns"]  # new column has no old value to diff
+    # the new column has no old value to diff: it gets a header, not cells
+    assert heads == ["item_no", "artikelgroep_name", "unit_price", "is_outlet new column", "other columns"]
     shot(page, "02-inherited")
 
 
@@ -386,7 +386,7 @@ def test_code_section_is_absent_when_nothing_is_known(base_url):
 
 def test_every_affected_model_shows_code(page):
     """The reviewer's question: no model that appears in the diff may come without its code."""
-    names = page.locator(".sidenode:is(:has(.dot.changed), :has(.dot.new)) code").all_inner_texts()
+    names = page.locator("#diff-tree .sidenode:is(:has(.dot.changed), :has(.dot.new)) code").all_inner_texts()
     assert len(names) == 4
     for name in names:
         page.click(f".sidenode[data-open={name}]")
@@ -479,20 +479,47 @@ def test_header_names_the_schemas_the_tables_were_found_in():
     assert "<code>dev_exports</code>, <code>dev_intermediate</code>" in html
 
 
-def test_show_all_columns_adds_the_unchanged_values(page):
+def _cols_mode(page) -> list[str]:
+    return [r.get_attribute("value") for r in page.locator("input[name=dd-cols]").all() if r.is_checked()]
+
+
+def test_column_switch_modified_or_all(page):
     page.click(".sidenode[data-open=dim_item]")
-    assert page.locator("#dd-all").is_checked()
+    assert _cols_mode(page) == ["modified"]  # exactly one choice, modified by default
     heads = page.locator("[data-testid=diff-rows] thead th").all_inner_texts()
-    assert "sku" in heads and "other columns" not in heads  # unchanged column shown by default
+    assert "sku" not in heads and "is_outlet new column" in heads
+    assert page.locator("th.ddsamecol").count() == 0
+    page.check("input[name=dd-cols][value=all]")
+    assert _cols_mode(page) == ["all"]
+    heads_all = page.locator("[data-testid=diff-rows] thead th").all_inner_texts()
+    assert "sku" in heads_all and "other columns" not in heads_all
     assert page.locator("th.ddsamecol").count() > 0
-    n_all = len(heads)
-    page.uncheck("#dd-all")
-    heads_compact = page.locator("[data-testid=diff-rows] thead th").all_inner_texts()
-    assert "other columns" in heads_compact and "sku" not in heads_compact
-    page.check("#dd-all")
-    heads_restored = page.locator("[data-testid=diff-rows] thead th").all_inner_texts()
-    assert "sku" in heads_restored and "other columns" not in heads_restored
-    assert len(heads_restored) == n_all
+    page.check("input[name=dd-cols][value=modified]")
+    assert page.locator("[data-testid=diff-rows] thead th").all_inner_texts() == heads
+
+
+def test_modified_columns_are_not_capped():
+    payload = demo.build_demo_payload()
+    m = [x for x in payload["datadiff"]["models"] if x["model"] == "dim_item"][0]
+    extra = [f"col_{i}" for i in range(8)]
+    m["columns"] += [{"name": c, "status": "changed", "changed_rows": 1, "pct_same": 99.0} for c in extra]
+    m["columns"].append({"name": "old_flag", "status": "removed", "changed_rows": None})
+    for r in m["rows"]:
+        if r["kind"] == "changed":
+            r["cells"].update({c: {"old": 1, "new": 2} for c in extra})
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page()
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            pg.goto(f"{url}/ci/diff?pr=demo#dim_item")
+            heads = pg.locator("[data-testid=diff-rows] thead th").all_inner_texts()
+            assert all(c in heads for c in extra)  # more than 6 changed columns, all shown
+            assert "old_flag dropped" in heads
+            b.close()
+    finally:
+        srv.shutdown()
 
 
 def test_show_all_columns_works_for_added_only_rows():
@@ -521,12 +548,13 @@ def test_show_all_columns_works_for_added_only_rows():
             pg = b.new_page()
             pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
             pg.goto(f"{url}/ci/diff?pr=demo#dim_item")
+            pg.check("input[name=dd-cols][value=all]")
             heads_default = pg.locator("[data-testid=diff-rows] thead th").all_inner_texts()
             assert heads_default == ["item_no", "target_area_code", "buyer_group"]
             row_cells = pg.locator("[data-testid=diff-rows] tbody tr.ddrow td").all_inner_texts()
             assert row_cells == ["ACST · None", "CC-GAL", "BUYER"]
             assert pg.locator("[data-testid=diff-rows] tbody tr.ddrow.added td").first.locator(".ddnew").count() == 1
-            pg.uncheck("#dd-all")
+            pg.check("input[name=dd-cols][value=modified]")
             assert pg.locator("[data-testid=diff-rows] thead th").all_inner_texts() == ["item_no", "other columns"]
             b.close()
     finally:
@@ -575,7 +603,7 @@ def test_columns_section_shows_single_and_composite_primary_key(page):
 
 def test_search_finds_values_in_unchanged_columns_and_column_value_syntax(page):
     page.click(".sidenode[data-open=dim_item]")
-    page.check("#dd-all")
+    page.check("input[name=dd-cols][value=all]")
     same = page.locator("td.ddsamecol:not(.ddmute)").first.inner_text().strip()
     page.fill("#dd-search", same)
     assert page.locator("[data-testid=diff-rows] tbody tr.ddrow").count() >= 1
@@ -778,3 +806,281 @@ def test_transition_quotes_do_not_break_out_of_data_attributes():
             b.close()
     finally:
         srv.shutdown()
+
+
+def test_changed_test_has_its_own_page(page):
+    assert page.locator("#test-tree-label").is_visible()
+    page.click(".sidenode[data-open-test=assert_item_price_in_range]")
+    detail = page.locator("[data-testid=test-detail]")
+    assert detail.get_attribute("data-test") == "assert_item_price_in_range"
+    assert "/ci/test" in page.url and page.url.endswith("#assert_item_price_in_range")
+    kpis = page.locator("[data-testid=test-kpis] .val").all_inner_texts()
+    assert kpis == ["30", "120", "141"]  # old on prod · new on prod · new on CI
+    assert "+90 only new test" in page.locator("[data-testid=test-old-new-counts]").inner_text()
+    assert page.locator("[data-testid=test-old-new-rows] tr.ddrow.added").count() > 0
+    assert "only CI build" in page.locator("[data-testid=test-ci-prod-counts]").inner_text()
+    assert page.locator("[data-testid=test-sql-diff] .l-add").count() == 1
+    assert not page.errors
+    shot(page, "10-test-page")
+    page.click("[data-testid=test-meta] a[data-open=dim_item]")
+    assert page.locator("[data-testid=diff-detail]").get_attribute("data-model") == "dim_item"
+    assert page.locator("#test-tree .sidenode.sel").count() == 0
+
+
+def test_test_page_from_overview_link_and_direct_url(base_url):
+    with pw.sync_playwright() as p:
+        b = p.chromium.launch()
+        pg = b.new_page()
+        pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+        pg.goto(f"{base_url}/ci/overview?pr=demo")
+        pg.click("[data-testid=changed-tests] a[data-open-test]")
+        assert pg.locator("section#test").is_visible()
+        pg.goto(f"{base_url}/ci/test?pr=demo#assert_item_price_in_range")
+        assert pg.locator("[data-testid=test-detail]").get_attribute("data-test") == "assert_item_price_in_range"
+        b.close()
+
+
+def test_test_page_without_result_diff_says_why():
+    payload = demo.build_demo_payload()
+    payload["test_diffs"] = {"enabled": False, "reason": "no compiled tests manifest (--tests-manifest)", "tests": []}
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page()
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            pg.goto(f"{url}/ci/test?pr=demo#assert_item_price_in_range")
+            assert "no compiled tests manifest" in pg.locator("[data-testid=test-unavailable]").inner_text()
+            b.close()
+    finally:
+        srv.shutdown()
+
+
+def _serve_and_open(payload, hash_):
+    srv, url = demo.serve(render_page(payload))
+    p = pw.sync_playwright().start()
+    b = p.chromium.launch()
+    pg = b.new_page()
+    pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+    pg.goto(f"{url}/ci/test?pr=demo#{hash_}")
+    return srv, p, b, pg
+
+
+def test_test_page_columns_named_kind_and_values_and_incomparable_sides():
+    payload = demo.build_demo_payload()
+    t = payload["test_diffs"]["tests"][0]
+    evil = 'x" onmouseover="window.__xss=1'
+    t["prod"].update(columns=["kind", "values"], rows=[{"kind": evil, "values": 5}], failures=1, truncated=False)
+    t["old"].update(columns=["kind", "values"], rows=[{"kind": evil, "values": 5}], failures=1, truncated=False)
+    t["old_vs_new"] = {"same_columns": True, "identical": True, "only_a": 0, "only_b": 0, "both": 1, "rows": [],
+                       "columns_a": ["kind", "values"], "columns_b": ["kind", "values"]}
+    t["ci_vs_prod"] = {"same_columns": True, "identical": None, "only_a": None, "only_b": None, "both": None,
+                       "rows": [], "columns_a": [], "columns_b": [], "note": "truncated, cannot be compared"}
+    t["models"] = ["not_in_the_data_diff"]
+    srv, p, b, pg = _serve_and_open(payload, t["name"])
+    try:
+        row = pg.locator("[data-testid=test-old-new-rows] tbody tr")
+        assert row.count() == 1 and row.get_attribute("data-kind") is None
+        assert evil in row.inner_text() and "5" in row.inner_text()
+        assert pg.evaluate("() => window.__xss || 0") == 0
+        sec = pg.locator("#test-ci-prod")
+        assert "not comparable" in sec.inner_text() and "same result" not in sec.inner_text()
+        assert pg.locator("[data-testid=test-meta] a[data-open]").count() == 0
+    finally:
+        b.close()
+        p.stop()
+        srv.shutdown()
+
+
+def test_test_page_without_changed_tests_says_so():
+    payload = demo.build_demo_payload()
+    payload["test_diffs"] = None
+    payload["modified_tests"] = []
+    srv, p, b, pg = _serve_and_open(payload, "")
+    try:
+        assert "no tests" in pg.locator("[data-testid=test-none]").inner_text()
+    finally:
+        b.close()
+        p.stop()
+        srv.shutdown()
+
+
+def test_overview_link_opens_the_right_page_when_two_tests_share_a_name():
+    import copy
+
+    payload = demo.build_demo_payload()
+    base = payload["test_diffs"]["tests"][0]
+    tests = []
+    for model in ("m1", "m2"):
+        t = copy.deepcopy(base)
+        t.update(name="same", unique_id=f"unit_test.p.{model}.same", path=f"tests/{model}.yml")
+        tests.append(t)
+    payload["test_diffs"]["tests"] = tests
+    payload["modified_tests"] = ["same", "same"]
+    payload["removed_tests"] = []
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page()
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            pg.goto(f"{url}/ci/overview?pr=demo")
+            assert pg.locator("[data-testid=changed-tests] a[data-open-test]").count() == 1
+            pg.click("[data-testid=changed-tests] a[data-open-test]")
+            assert pg.locator("[data-testid=test-unavailable]").count() == 0
+            assert "tests/m1.yml" in pg.locator("[data-testid=test-meta]").inner_text()
+            assert pg.locator("#test-tree .sidenode").count() == 2
+            pg.click("#test-tree .sidenode >> nth=1")
+            assert "tests/m2.yml" in pg.locator("[data-testid=test-meta]").inner_text()
+            assert pg.url.endswith("#unit_test.p.m2.same")
+            b.close()
+    finally:
+        srv.shutdown()
+
+
+def test_bare_name_hash_lands_on_the_first_test_with_that_name_not_on_the_first_test():
+    import copy
+
+    payload = demo.build_demo_payload()
+    base = payload["test_diffs"]["tests"][0]
+    tests = []
+    for model, name in (("m0", "other"), ("m1", "same"), ("m2", "same")):
+        t = copy.deepcopy(base)
+        t.update(name=name, unique_id=f"unit_test.p.{model}.{name}", path=f"tests/{model}.yml")
+        tests.append(t)
+    payload["test_diffs"]["tests"] = tests
+    payload["modified_tests"] = ["other", "same", "same"]
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page()
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            pg.goto(f"{url}/ci/test?pr=demo#same")
+            assert "tests/m1.yml" in pg.locator("[data-testid=test-meta]").inner_text()
+            b.close()
+    finally:
+        srv.shutdown()
+
+
+def test_hash_with_an_object_prototype_name_falls_back_to_the_first_test():
+    payload = demo.build_demo_payload()
+    first = payload["test_diffs"]["tests"][0]["name"]
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page()
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            for h in ("constructor", "__proto__"):
+                pg.goto(f"{url}/ci/test?pr=demo#{h}")
+                assert pg.locator("[data-testid=test-detail]").get_attribute("data-test") == first
+            b.close()
+    finally:
+        srv.shutdown()
+
+
+def _removals_page(payload):
+    srv, url = demo.serve(render_page(payload))
+    p = pw.sync_playwright().start()
+    b = p.chromium.launch()
+    pg = b.new_page()
+    pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    return srv, p, b, pg, url, errors
+
+
+def test_deleted_models_and_tests_are_listed_in_the_sidebar():
+    payload = demo.build_demo_payload()
+    payload["removed_models"] = [
+        {"name": "fct_old", "former_children": ["int_old_reader"], "was_disabled": True},
+        {"name": "dim_gone", "former_children": []},
+        {"name": "dim_off", "former_children": [], "now_disabled": True},
+    ]
+    payload["removed_tests"] = ["relationships_fct_old_x"]
+    srv, p, b, pg, url, errors = _removals_page(payload)
+    try:
+        pg.goto(f"{url}/ci/overview?pr=demo")
+        gone = pg.locator("#diff-tree [data-removed]")
+        assert gone.all_inner_texts() == [
+            "fct_old\ndeleted · was already switched off", "dim_gone\ndeleted", "dim_off\nswitched off"]
+        assert pg.locator("#diff-tree .side-group[data-group=removed] b").inner_text() == "3"
+        removed_text = pg.locator("#removed-root").inner_text()
+        assert "was already switched off" in removed_text
+        assert "switched off" in pg.locator("#removed-root .change-block", has_text="dim_off").inner_text().lower()
+        assert "removed" in pg.locator("#removed-root .change-block", has_text="dim_gone").inner_text().lower()
+        assert pg.locator("#test-tree [data-removed-test=relationships_fct_old_x]").count() == 1
+        # The changed demo test stays first and clickable; the deleted one is not a link.
+        assert pg.locator("#test-tree a.sidenode").count() >= 1
+        assert pg.locator("#test-tree a[data-removed-test]").count() == 0
+        assert not errors
+    finally:
+        b.close()
+        p.stop()
+        srv.shutdown()
+
+
+def test_pr_that_only_deletes_tests_still_lists_them():
+    payload = demo.build_demo_payload()
+    payload["test_diffs"] = None
+    payload["modified_tests"] = []
+    payload["removed_tests"] = ["relationships_fct_old_x", "validate_old"]
+    srv, p, b, pg, url, errors = _removals_page(payload)
+    try:
+        pg.goto(f"{url}/ci/test?pr=demo")
+        assert pg.locator("#test-tree-label").is_visible()
+        assert pg.locator("#test-tree [data-removed-test]").count() == 2
+        assert "deletes 2" in pg.locator("[data-testid=test-none]").inner_text()
+        assert not errors
+    finally:
+        b.close()
+        p.stop()
+        srv.shutdown()
+
+
+def test_added_column_with_row_values_keeps_its_new_column_label():
+    payload = demo.build_demo_payload()
+    m = [x for x in payload["datadiff"]["models"] if x["model"] == "dim_item"][0]
+    m["rows_changed"] = m["rows_removed"] = 0
+    m["rows_added"] = 1
+    m["columns"] = [
+        {"name": "item_no", "status": "key", "changed_rows": 0, "pct_same": 100.0},
+        {"name": "buyer_group", "status": "added", "changed_rows": None},
+    ]
+    m["rows"] = [{"key": "ACST", "kind": "added", "cells": {"buyer_group": {"old": None, "new": "BUYER"}}}]
+    srv, p, b, pg, url, errors = _removals_page(payload)
+    try:
+        pg.goto(f"{url}/ci/diff?pr=demo#dim_item")
+        assert "new column" in pg.locator("[data-testid=diff-rows] thead th", has_text="buyer_group").inner_text()
+        # Empty-state row spans exactly the table: key + one column in "modified" view.
+        pg.fill("#dd-search", "zzz-no-match")
+        td = pg.locator("[data-testid=diff-rows] tbody td.muted")
+        assert int(td.get_attribute("colspan")) == pg.locator("[data-testid=diff-rows] thead th").count()
+        assert not errors
+    finally:
+        b.close()
+        p.stop()
+        srv.shutdown()
+
+
+def test_pr_with_only_removals_does_not_claim_the_report_has_no_models():
+    payload = demo.build_demo_payload()
+    payload.update(modified=[], impact_models=[], dag_models=[], modified_tests=[], test_diffs=None)
+    payload["datadiff"]["models"] = []
+    payload["removed_models"] = [{"name": "fct_old", "former_children": []}]
+    srv, p, b, pg, url, errors = _removals_page(payload)
+    try:
+        pg.goto(f"{url}/ci/overview?pr=demo")
+        txt = pg.locator("#overview-results").inner_text()
+        assert "No models changed or compared" in txt and "No models in this report" not in txt
+        assert not errors
+    finally:
+        b.close()
+        p.stop()
+        srv.shutdown()
+
+
+def test_demo_payload_carries_removals_next_to_the_test_diff():
+    payload = demo.build_demo_payload()
+    assert payload["removed_models"] and payload["removed_tests"] and payload["test_diffs"]["tests"]
