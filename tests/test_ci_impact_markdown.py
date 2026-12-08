@@ -156,3 +156,12 @@ def test_markdown_renders_contract_and_exposures_when_present():
     assert "Contract breaking changes" in md
     assert "Power BI exposures" in md
     assert "without a check" in md  # untested-new-column warning
+
+
+def test_mermaid_classdefs_set_dark_text():
+    """Light node fills need dark text: GitHub dark mode would draw light text on them."""
+    payload = json.loads((FIX / "payload_sample.json").read_text())
+    md = R._markdown_from_payload(payload)
+    classdefs = [ln for ln in md.splitlines() if ln.strip().startswith("classDef")]
+    assert classdefs
+    assert all("color:#1b2a41" in ln for ln in classdefs)

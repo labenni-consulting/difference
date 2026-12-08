@@ -574,9 +574,9 @@ def render_mermaid(subgraph: dict[str, Any], *, focus: bool = False) -> str:
         )
     lines.extend(
         [
-            "  classDef modified fill:#9fd8c7,stroke:#1b2a41,stroke-width:2px",
-            "  classDef upstream fill:#f5efe6,stroke:#6b7280",
-            "  classDef downstream fill:#e8f4f8,stroke:#1b2a41",
+            "  classDef modified fill:#9fd8c7,stroke:#1b2a41,stroke-width:2px,color:#1b2a41",
+            "  classDef upstream fill:#f5efe6,stroke:#6b7280,color:#1b2a41",
+            "  classDef downstream fill:#e8f4f8,stroke:#1b2a41,color:#1b2a41",
             "```",
         ]
     )
