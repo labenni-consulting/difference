@@ -87,9 +87,14 @@ def _markdown_incremental_gate_section(gate: dict | None) -> list[str]:
 TEST_LIST_CAP = 50
 
 
-def _capped_names(names: list[str], cap: int = TEST_LIST_CAP) -> list[str]:
-    """Bullet list of test names, cut at ``cap`` so a large PR stays under GitHub's comment limit."""
-    lines = [f"- `{name}`" for name in names[:cap]]
+def _capped_names(
+    names: list[str], cap: int = TEST_LIST_CAP, notes: dict[str, str] | None = None
+) -> list[str]:
+    """Bullet list of names, cut at ``cap`` so a large PR stays under GitHub's comment limit.
+
+    ``notes`` adds a suffix after a name's code span.
+    """
+    lines = [f"- `{name}`{(notes or {}).get(name, '')}" for name in names[:cap]]
     if len(names) > cap:
         lines.append(f"- … and {len(names) - cap} more")
     return lines
@@ -156,12 +161,14 @@ def _markdown_from_payload(payload: dict) -> str:
     removed_models = payload.get("removed_models") or []
     if removed_models:
         lines.extend(["", "**Removed models**", ""])
-        for r in removed_models:
-            note = (
+        notes = {
+            r["name"]: (
                 " (was already switched off)" if r.get("was_disabled")
                 else " (switched off)" if r.get("now_disabled") else ""
             )
-            lines.append(f"- `{r['name']}`{note}")
+            for r in removed_models
+        }
+        lines.extend(_capped_names(list(notes), notes=notes))
     if downstream:
         heading = (
             "**Models read by the changed tests**"

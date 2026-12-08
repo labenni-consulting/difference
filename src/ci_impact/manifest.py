@@ -157,14 +157,26 @@ def directly_modified_tests(baseline: dict[str, Any], current: dict[str, Any]) -
     }
 
 
+def disabled_nodes(manifest: dict[str, Any], prefixes: tuple[str, ...]) -> dict[str, dict[str, Any]]:
+    """Switched-off nodes (``enabled=false``) whose unique_id starts with a prefix.
+
+    dbt keeps them as a list per uid under ``disabled``, not under ``nodes``; the first entry
+    is returned. All packages: callers filter on the root package where they need to.
+    """
+    return {
+        uid: entries[0]
+        for uid, entries in (manifest.get("disabled") or {}).items()
+        if uid.startswith(prefixes) and entries
+    }
+
+
 def _disabled_root_tests(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Root-package tests switched off (``enabled=false``, or on a switched-off model)."""
     project = project_name(manifest)
     return {
-        uid: entries[0]
-        for uid, entries in (manifest.get("disabled") or {}).items()
-        if uid.startswith(("test.", "unit_test.")) and entries
-        and (not project or entries[0].get("package_name") == project)
+        uid: node
+        for uid, node in disabled_nodes(manifest, ("test.", "unit_test.")).items()
+        if not project or node.get("package_name") == project
     }
 
 

@@ -995,6 +995,7 @@ def test_deleted_models_and_tests_are_listed_in_the_sidebar():
     payload["removed_models"] = [
         {"name": "fct_old", "former_children": ["int_old_reader"], "was_disabled": True},
         {"name": "dim_gone", "former_children": []},
+        {"name": "dim_off", "former_children": [], "now_disabled": True},
     ]
     payload["removed_tests"] = ["relationships_fct_old_x"]
     srv, p, b, pg, url, errors = _removals_page(payload)
@@ -1002,9 +1003,12 @@ def test_deleted_models_and_tests_are_listed_in_the_sidebar():
         pg.goto(f"{url}/ci/overview?pr=demo")
         gone = pg.locator("#diff-tree [data-removed]")
         assert gone.all_inner_texts() == [
-            "fct_old\ndeleted · was already switched off", "dim_gone\ndeleted"]
-        assert pg.locator("#diff-tree .side-group[data-group=removed] b").inner_text() == "2"
-        assert "was already switched off" in pg.locator("#removed-root").inner_text()
+            "fct_old\ndeleted · was already switched off", "dim_gone\ndeleted", "dim_off\nswitched off"]
+        assert pg.locator("#diff-tree .side-group[data-group=removed] b").inner_text() == "3"
+        removed_text = pg.locator("#removed-root").inner_text()
+        assert "was already switched off" in removed_text
+        assert "switched off" in pg.locator("#removed-root .change-block", has_text="dim_off").inner_text().lower()
+        assert "removed" in pg.locator("#removed-root .change-block", has_text="dim_gone").inner_text().lower()
         assert pg.locator("#test-tree [data-removed-test=relationships_fct_old_x]").count() == 1
         # The changed demo test stays first and clickable; the deleted one is not a link.
         assert pg.locator("#test-tree a.sidenode").count() >= 1

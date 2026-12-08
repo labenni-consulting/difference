@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 from typing import Any
 
-from .manifest import child_map, model_nodes, _node_by_name
+from .manifest import child_map, disabled_nodes, model_nodes, _node_by_name
 
 
 def column_lineage_for_model(
@@ -159,15 +159,6 @@ def contract_changes_for_model(
     return {"enforced": enforced, "breaking": breaking, "added": added}
 
 
-def _disabled_models(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Models switched off with ``enabled=false``: dbt keeps them under ``disabled``, not ``nodes``."""
-    return {
-        uid: entries[0]
-        for uid, entries in (manifest.get("disabled") or {}).items()
-        if uid.startswith("model.") and entries
-    }
-
-
 def _ref_names(node: dict[str, Any]) -> set[str]:
     out: set[str] = set()
     for ref in node.get("refs") or []:
@@ -198,13 +189,15 @@ def removed_models(
         return not project or n.get("package_name") == project
 
     prev = {n.get("name"): uid for uid, n in model_nodes(baseline).items() if own(n)}
-    prev_off = {n.get("name"): n for n in _disabled_models(baseline).values() if own(n)}
+    prev_off = {n.get("name"): n for n in disabled_nodes(baseline, ("model.",)).values() if own(n)}
     curr_names = {n.get("name") for n in model_nodes(current).values()}
-    curr_off = {n.get("name") for n in _disabled_models(current).values()}
+    curr_off = {n.get("name") for n in disabled_nodes(current, ("model.",)).values() if own(n)}
     bchild = child_map(baseline)
     bname = {uid: n.get("name") for uid, n in model_nodes(baseline).items()}
     off_readers = {
-        n.get("name"): _ref_names(n) for n in _disabled_models(baseline).values()
+        n.get("name"): _ref_names(n)
+        for n in disabled_nodes(baseline, ("model.",)).values()
+        if own(n)
     }
     out: list[dict[str, Any]] = []
     for name in sorted(set(prev) - curr_names):
