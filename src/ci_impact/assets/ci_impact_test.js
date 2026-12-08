@@ -120,13 +120,17 @@
         mainEl.innerHTML = h + sqlDiffHtml(t) + '</div>';
       }
 
-      function select(name) {
+      // A bare test name (overview links) maps to the first key with that label; a key (sidebar, #hash) stays as is.
+      const resolve = name => labels[name] !== undefined ? name : (names.find(k => labels[k] === name) || name);
+      function select(raw) {
+        const name = resolve(raw);
         current = name;
         tree.querySelectorAll('.sidenode').forEach(a => a.classList.toggle('sel', a.dataset.openTest === name));
         if (window.ciMarkSelected) window.ciMarkSelected(null);
         render(name);
       }
-      window.ciOpenTest = name => {
+      window.ciOpenTest = raw => {
+        const name = resolve(raw);
         select(name);
         activateTab('test');
         history.pushState(null, '', tabUrl('test', encodeURIComponent(name)));
@@ -144,7 +148,7 @@
       function fromLocation() {
         if (!onTestTab()) { tree.querySelectorAll('.sidenode').forEach(a => a.classList.remove('sel')); return; }
         const n = decodeURIComponent((location.hash || '').slice(1));
-        select(names.includes(n) ? n : names[0]);
+        select(names.includes(n) ? n : (names.find(k => labels[k] === n) || names[0]));
       }
       window.addEventListener('popstate', fromLocation);
       window.addEventListener('hashchange', fromLocation);

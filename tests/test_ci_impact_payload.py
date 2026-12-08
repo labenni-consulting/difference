@@ -688,3 +688,30 @@ def test_test_diffs_gets_base_tests_and_modified_models(tmp_path, monkeypatch):
         pr_number="999", baseline_manifest=base, current_manifest=cur, pg_dsn=None, force=False, tests_manifest=tm,
     )
     assert TEST_UID not in seen["base_test_uids"] and seen["modified_models"] == set()
+
+
+def test_test_diffs_gets_non_empty_modified_models_and_base_tests(tmp_path, monkeypatch):
+    import ci_impact.testdiff as td
+
+    base, cur = _test_only_manifests(tmp_path, add_test=True)
+    old_test = "test.vantilburg_dwh.assert_existing"
+
+    def edit(b, c):
+        for m in (b, c):
+            m["nodes"][old_test] = {
+                "name": "assert_existing", "resource_type": "test", "package_name": "vantilburg_dwh",
+                "original_file_path": "tests/assert_existing.sql", "checksum": {"name": "sha256", "checksum": "e1"},
+                "depends_on": {"nodes": [DIM_UID]},
+            }
+        c["nodes"][DIM_UID]["checksum"] = {"name": "sha256", "checksum": "changed"}
+
+    _edit_both(base, cur, edit)
+    tm = tmp_path / "tests_manifest.json"
+    tm.write_text(json.dumps({"nodes": {}}))
+    seen = {}
+    monkeypatch.setattr(td, "build", lambda **kw: seen.update(kw) or {"enabled": True, "reason": None, "tests": []})
+    L.build_impact_payload(
+        pr_number="999", baseline_manifest=base, current_manifest=cur, pg_dsn=None, force=False, tests_manifest=tm,
+    )
+    assert seen["modified_models"] == {DIM_UID}
+    assert seen["base_test_uids"] == {old_test}

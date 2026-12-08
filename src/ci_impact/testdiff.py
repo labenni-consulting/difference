@@ -5,7 +5,8 @@ module runs that query itself — whether or not slim CI ran the test — and co
 the result rows:
 
 * **CI vs prod** — the PR's test SQL on the tables this PR built (``ci_db``) against
-  the same SQL on the prod tables. Tables the PR did not build read prod on both sides.
+  the same SQL on the prod tables. Tables of unmodified models read prod on both sides;
+  a modified model without a CI table makes the CI side an error.
 * **old vs new** — the test as it is on the base branch against the PR's version, both
   on prod tables. The old version is a copy of the base-branch file that CI compiles
   next to the new one under the name ``<old_prefix><test name>``.

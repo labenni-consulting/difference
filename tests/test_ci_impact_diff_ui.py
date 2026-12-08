@@ -903,3 +903,35 @@ def test_test_page_without_changed_tests_says_so():
         b.close()
         p.stop()
         srv.shutdown()
+
+
+def test_overview_link_opens_the_right_page_when_two_tests_share_a_name():
+    import copy
+
+    payload = demo.build_demo_payload()
+    base = payload["test_diffs"]["tests"][0]
+    tests = []
+    for model in ("m1", "m2"):
+        t = copy.deepcopy(base)
+        t.update(name="same", unique_id=f"unit_test.p.{model}.same", path=f"tests/{model}.yml")
+        tests.append(t)
+    payload["test_diffs"]["tests"] = tests
+    payload["modified_tests"] = ["same", "same"]
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page()
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            pg.goto(f"{url}/ci/overview?pr=demo")
+            assert pg.locator("[data-testid=changed-tests] a[data-open-test]").count() == 1
+            pg.click("[data-testid=changed-tests] a[data-open-test]")
+            assert pg.locator("[data-testid=test-unavailable]").count() == 0
+            assert "tests/m1.yml" in pg.locator("[data-testid=test-meta]").inner_text()
+            assert pg.locator("#test-tree .sidenode").count() == 2
+            pg.click("#test-tree .sidenode >> nth=1")
+            assert "tests/m2.yml" in pg.locator("[data-testid=test-meta]").inner_text()
+            assert pg.url.endswith("#unit_test.p.m2.same")
+            b.close()
+    finally:
+        srv.shutdown()

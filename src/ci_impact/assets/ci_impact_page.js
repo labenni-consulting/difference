@@ -254,7 +254,7 @@
       const el = document.getElementById('overview-results');
       const ciRows = Object.fromEntries(rowStats.map(r => [r.model, r.ci_rows]));
       const excluded = new Set(data.ci_excluded_modified || []);
-      const changedTests = data.modified_tests || [];
+      const changedTests = [...new Set(data.modified_tests || [])];
       const testsHtml = changedTests.length
         ? '<p data-testid="changed-tests">Changed tests: ' + changedTests.map(t => '<a href="' + tabUrl('test', encodeURIComponent(t)) + '" data-open-test="' + esc(t) + '"><code>' + esc(t) + '</code></a>').join(', ') + '</p>'
         : '';
