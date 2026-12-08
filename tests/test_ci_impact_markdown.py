@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 import ci_impact as L
+from ci_impact import dag_log
 from ci_impact import report as R
 
 FIX = Path(__file__).parent / "fixtures"
@@ -156,3 +157,17 @@ def test_markdown_renders_contract_and_exposures_when_present():
     assert "Contract breaking changes" in md
     assert "Power BI exposures" in md
     assert "without a check" in md  # untested-new-column warning
+
+
+def test_mermaid_classdefs_set_dark_text():
+    """Light node fills need dark text: GitHub dark mode would draw light text on them."""
+    subgraph = {
+        "modified": ["a"],
+        "downstream": ["c"],
+        "dag_models": ["b", "a", "c"],
+        "edges": [{"from": "b", "to": "a"}, {"from": "a", "to": "c"}],
+    }
+    mermaid = dag_log.render_mermaid(subgraph)
+    classdefs = [ln for ln in mermaid.splitlines() if ln.strip().startswith("classDef")]
+    assert len(classdefs) == 3
+    assert all("color:#1b2a41" in ln for ln in classdefs)
