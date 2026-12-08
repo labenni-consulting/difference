@@ -935,3 +935,28 @@ def test_overview_link_opens_the_right_page_when_two_tests_share_a_name():
             b.close()
     finally:
         srv.shutdown()
+
+
+def test_bare_name_hash_lands_on_the_first_test_with_that_name_not_on_the_first_test():
+    import copy
+
+    payload = demo.build_demo_payload()
+    base = payload["test_diffs"]["tests"][0]
+    tests = []
+    for model, name in (("m0", "other"), ("m1", "same"), ("m2", "same")):
+        t = copy.deepcopy(base)
+        t.update(name=name, unique_id=f"unit_test.p.{model}.{name}", path=f"tests/{model}.yml")
+        tests.append(t)
+    payload["test_diffs"]["tests"] = tests
+    payload["modified_tests"] = ["other", "same", "same"]
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page()
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            pg.goto(f"{url}/ci/test?pr=demo#same")
+            assert "tests/m1.yml" in pg.locator("[data-testid=test-meta]").inner_text()
+            b.close()
+    finally:
+        srv.shutdown()

@@ -148,7 +148,7 @@
       function fromLocation() {
         if (!onTestTab()) { tree.querySelectorAll('.sidenode').forEach(a => a.classList.remove('sel')); return; }
         const n = decodeURIComponent((location.hash || '').slice(1));
-        select(names.includes(n) ? n : (names.find(k => labels[k] === n) || names[0]));
+        select(labels[resolve(n)] !== undefined ? n : names[0]);
       }
       window.addEventListener('popstate', fromLocation);
       window.addEventListener('hashchange', fromLocation);
