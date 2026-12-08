@@ -370,6 +370,35 @@ def test_pilot_only_mixed_pr_test_read_tagged_model_does_not_fan_out(tmp_path, m
     assert "exp_other_fixture" not in p["incremental_full_refresh_gate"]["consumer_downstream"]
 
 
+def test_pilot_only_keeps_only_changed_tests_on_models_in_the_view(tmp_path, monkeypatch):
+    import ci_impact.payload as payload_mod
+
+    base, cur = _test_only_manifests(tmp_path, add_test=True)
+    pilot_uid = "model.vantilburg_dwh.pilot_a"
+
+    def edit(b, c):
+        for m in (b, c):
+            _add_model(m, "pilot_a", tags=["pr_impact_pilot"])
+        c["nodes"][pilot_uid]["checksum"]["checksum"] = "edited"
+        c["nodes"]["test.vantilburg_dwh.assert_pilot_a_ok"] = {
+            "name": "assert_pilot_a_ok", "resource_type": "test", "package_name": "vantilburg_dwh",
+            "checksum": {"name": "sha256", "checksum": "t2"}, "depends_on": {"nodes": [pilot_uid]},
+        }
+
+    _edit_both(base, cur, edit)
+    monkeypatch.setattr(
+        payload_mod, "load_config", lambda: {"pilot_only": True, "pilot_tag": "pr_impact_pilot"}
+    )
+    p = _build_paths(base, cur)
+    assert p is not None
+    # assert_dim_fixture_reconciles reads the untagged dim_fixture, which is not in the pilot view.
+    assert p["modified_tests"] == ["assert_pilot_a_ok"]
+    forced = L.build_impact_payload(
+        pr_number="999", baseline_manifest=base, current_manifest=cur, pg_dsn=None, force=True
+    )
+    assert forced["modified_tests"] == ["assert_dim_fixture_reconciles", "assert_pilot_a_ok"]
+
+
 def test_pilot_only_seed_prefers_tagged_modified_models(tmp_path, monkeypatch):
     """Pilot closure grows from the tagged *modified* models, not every tagged one in reach."""
     import ci_impact.payload as payload_mod

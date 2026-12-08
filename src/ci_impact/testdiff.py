@@ -19,6 +19,7 @@ catalogs; a name that cannot be placed is an error, never a silent wrong table.
 from __future__ import annotations
 
 import re
+import threading
 from pathlib import Path
 from typing import Any, Callable
 
@@ -31,6 +32,7 @@ DEFAULT_ROW_LIMIT = 100
 DEFAULT_MAX_TESTS = 5
 DEFAULT_MAX_ROWS = 1_000_000
 DEFAULT_OLD_PREFIX = "ci_old__"
+DEFAULT_TIMEOUT_S = 120.0
 
 _PASSWORD_RE = re.compile(r"password\s*=\s*\S+", re.IGNORECASE)
 
@@ -141,9 +143,35 @@ def _materialize(run: Run, name: str, sql: str, max_rows: int) -> dict[str, Any]
     return {"failures": min(n, max_rows), "truncated": n > max_rows, "columns": cols, "error": None}
 
 
-def run_side(run: Run, name: str, sql: str, *, row_limit: int, max_rows: int) -> dict[str, Any]:
+class Limit:
+    """Deadline per side query: after ``seconds`` it calls ``interrupt`` (``conn.interrupt``)."""
+
+    def __init__(self, seconds: float, interrupt: Callable[[], None]) -> None:
+        self.seconds, self.interrupt = seconds, interrupt
+
+    def guard(self, fn: Callable[[], Any]) -> Any:
+        fired = threading.Event()
+
+        def fire() -> None:
+            fired.set()
+            self.interrupt()
+
+        timer = threading.Timer(self.seconds, fire)
+        timer.daemon = True
+        timer.start()
+        try:
+            return fn()
+        except Exception as exc:
+            if fired.is_set():
+                raise TimeoutError(f"time-out after {self.seconds:g} s") from exc
+            raise
+        finally:
+            timer.cancel()
+
+
+def run_side(run: Run, name: str, sql: str, *, row_limit: int, max_rows: int, limit: Limit | None = None) -> dict[str, Any]:
     try:
-        side = _materialize(run, name, sql, max_rows)
+        side = limit.guard(lambda: _materialize(run, name, sql, max_rows)) if limit else _materialize(run, name, sql, max_rows)
     except Exception as exc:  # noqa: BLE001 — one side failing must not sink the page
         return {"failures": None, "truncated": False, "columns": [], "rows": [], "error": scrub_dsn(str(exc).strip(), None)}
     side["rows"] = [{k: _jsonable(v) for k, v in r.items()} for r in run(f"select * from {q(name)} limit {row_limit}")]
@@ -190,6 +218,7 @@ def diff_test(
     row_limit: int,
     max_rows: int,
     sql_diff: str | None,
+    limit: Limit | None = None,
     existed_on_base: bool = False,
 ) -> dict[str, Any]:
     out: dict[str, Any] = {
@@ -225,14 +254,14 @@ def diff_test(
     t_prod, t_ci, t_old = f"td{slot}_prod", f"td{slot}_ci", f"td{slot}_old"
     if bad_p:
         out["prod"] = unavailable("cannot place relation(s) on prod (a model this PR adds?)", bad_p)
-        out["ci"] = run_side(run, t_ci, ci_sql, row_limit=row_limit, max_rows=max_rows)
+        out["ci"] = run_side(run, t_ci, ci_sql, row_limit=row_limit, max_rows=max_rows, limit=limit)
     elif bad_c:
-        out["prod"] = run_side(run, t_prod, prod_sql, row_limit=row_limit, max_rows=max_rows)
+        out["prod"] = run_side(run, t_prod, prod_sql, row_limit=row_limit, max_rows=max_rows, limit=limit)
         out["ci"] = unavailable("cannot place relation(s) in the CI build (not built)", bad_c)
     else:
-        out["prod"] = run_side(run, t_prod, prod_sql, row_limit=row_limit, max_rows=max_rows)
+        out["prod"] = run_side(run, t_prod, prod_sql, row_limit=row_limit, max_rows=max_rows, limit=limit)
         if rebuilt:
-            out["ci"] = run_side(run, t_ci, ci_sql, row_limit=row_limit, max_rows=max_rows)
+            out["ci"] = run_side(run, t_ci, ci_sql, row_limit=row_limit, max_rows=max_rows, limit=limit)
             out["ci_vs_prod"] = compare(run, t_prod, t_ci, out["prod"], out["ci"], row_limit=row_limit)
         else:
             # Reads no model this PR changed: the result is the prod result by construction.
@@ -262,7 +291,7 @@ def diff_test(
             out["old"] = {"failures": None, "truncated": False, "columns": [], "rows": [],
                           "error": "cannot place relation(s) on prod: " + ", ".join(sorted(set(bad_o))[:5])}
         else:
-            out["old"] = run_side(run, t_old, old_prod_sql, row_limit=row_limit, max_rows=max_rows)
+            out["old"] = run_side(run, t_old, old_prod_sql, row_limit=row_limit, max_rows=max_rows, limit=limit)
             out["old_vs_new"] = compare(run, t_old, t_prod, out["old"], out["prod"], row_limit=row_limit)
     if any((out.get(s) or {}).get("error") for s in ("prod", "ci", "old")):
         out["status"] = "error"
@@ -283,6 +312,8 @@ def build_test_diffs(
     row_limit: int = DEFAULT_ROW_LIMIT,
     max_tests: int = DEFAULT_MAX_TESTS,
     max_rows: int = DEFAULT_MAX_ROWS,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
+    interrupt: Callable[[], None] | None = None,
     old_prefix: str = DEFAULT_OLD_PREFIX,
     modified_models: set[str] | None = None,
     base_test_uids: set[str] | None = None,
@@ -294,6 +325,7 @@ def build_test_diffs(
     index = relation_index(tests_manifest, current, prod_baseline)
     placer = Placer(exists=exists, current=current, prod_baseline=prod_baseline,
                     ci_catalog=ci_catalog, prod_catalogs=prod_catalogs, modified=modified_models)
+    limit = Limit(timeout_s, interrupt) if interrupt else None
     tests: list[dict[str, Any]] = []
     for slot, uid in enumerate(sorted(test_uids)):
         node = nodes.get(uid) or unit.get(uid) or {"name": uid}
@@ -304,7 +336,7 @@ def build_test_diffs(
         try:
             tests.append(diff_test(
                 run, uid=uid, node=node, old_node=old_by_name.get(node.get("name", "")), index=index,
-                placer=placer, slot=slot, row_limit=row_limit, max_rows=max_rows,
+                placer=placer, slot=slot, row_limit=row_limit, max_rows=max_rows, limit=limit,
                 sql_diff=sql_diff_for(node.get("original_file_path")),
                 existed_on_base=uid in (base_test_uids or set()),
             ))
@@ -375,6 +407,7 @@ def build(
             row_limit=int(cfg.get("test_diff_row_limit", DEFAULT_ROW_LIMIT)),
             max_tests=int(cfg.get("test_diff_max_tests", DEFAULT_MAX_TESTS)),
             max_rows=int(cfg.get("test_diff_max_rows", DEFAULT_MAX_ROWS)),
+            timeout_s=float(cfg.get("test_diff_timeout_s", DEFAULT_TIMEOUT_S)), interrupt=conn.interrupt,
             old_prefix=str(cfg.get("test_diff_old_prefix", DEFAULT_OLD_PREFIX)),
         )
     except Exception as exc:  # noqa: BLE001

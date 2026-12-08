@@ -300,3 +300,35 @@ def test_every_tab_path_has_a_static_web_app_rewrite():
     routes = {r["route"] for r in json.loads((root / "ci_staticwebapp.config.json").read_text())["routes"]
               if r.get("rewrite") == "/ci/index.html"}
     assert paths and set(paths) <= routes, set(paths) - routes
+
+
+SLOW = "select count(*) as n from range(1000000) a, range(1000000) b where (a.range + b.range) % 7 = -1"
+
+
+def test_slow_side_times_out_and_the_connection_keeps_working(conn):
+    import time
+
+    tm, cur, prod = _manifests(SLOW)
+    t0 = time.monotonic()
+    out = _build(conn, tm, cur, prod, timeout_s=0.5, interrupt=conn.interrupt)["tests"][0]
+    assert time.monotonic() - t0 < 30
+    assert out["status"] == "error"
+    assert out["prod"]["error"] == "time-out after 0.5 s"
+    assert out["prod"]["failures"] is None
+    # The same connection still serves temp tables and normal queries after the interrupt.
+    side = testdiff.run_side(_run(conn), "after", "select 1 as x", row_limit=5, max_rows=10)
+    assert side["error"] is None and side["failures"] == 1
+
+
+def test_time_out_of_one_test_leaves_the_other_tests_and_sides(conn):
+    tm, cur, prod = _manifests(PER_KEY)
+    tm["nodes"]["test.p.slow"] = {"name": "slow", "compiled_code": SLOW, "original_file_path": "tests/slow.sql",
+                                 "depends_on": {"nodes": []}}
+    out = testdiff.build_test_diffs(
+        _run(conn), test_uids=["test.p.assert_stock", "test.p.slow"], tests_manifest=tm, current=cur,
+        prod_baseline=prod, exists=_exists(conn), ci_catalog="ci_db", prod_catalogs=["prod_cache", "prod_src"],
+        timeout_s=0.5, interrupt=conn.interrupt)
+    by = {t["name"]: t for t in out["tests"]}
+    assert by["slow"]["prod"]["error"] == "time-out after 0.5 s"
+    assert by["assert_stock"]["status"] == "compared"
+    assert by["assert_stock"]["prod"]["failures"] == 2 and by["assert_stock"]["ci"]["failures"] == 0

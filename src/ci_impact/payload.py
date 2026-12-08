@@ -149,26 +149,27 @@ def _build_test_diffs(
     """Result diff per changed test; ``None`` when the PR changes no test."""
     if not modified_tests:
         return None
-    if not tests_manifest or not Path(tests_manifest).exists():
-        return {"enabled": False, "reason": "no compiled tests manifest (--tests-manifest)", "tests": []}
     try:
         from .testdiff import build as build_testdiff
 
-        return build_testdiff(
-            test_uids=sorted(modified_tests),
-            tests_manifest=json.loads(Path(tests_manifest).read_text()),
-            current=current,
-            prod_baseline=prod_baseline,
-            cfg=cfg,
-            dsn=pg_dsn,
-            duckdb_path=Path(duckdb_path) if duckdb_path else None,
-            prod_duckdb_path=Path(prod_duckdb_path) if prod_duckdb_path else None,
-            sql_diff_for=lambda path: git_diff_for_path(path, base_ref, root),
-            modified_models=modified_models,
-            base_test_uids=base_test_uids,
-        )
+        manifest = json.loads(Path(tests_manifest).read_text()) if tests_manifest and Path(tests_manifest).exists() else None
     except Exception as exc:  # noqa: BLE001
         return {"enabled": False, "reason": str(exc), "tests": []}
+    if manifest is None:
+        return {"enabled": False, "reason": "no compiled tests manifest (--tests-manifest)", "tests": []}
+    return build_testdiff(
+        test_uids=sorted(modified_tests),
+        tests_manifest=manifest,
+        current=current,
+        prod_baseline=prod_baseline,
+        cfg=cfg,
+        dsn=pg_dsn,
+        duckdb_path=Path(duckdb_path) if duckdb_path else None,
+        prod_duckdb_path=Path(prod_duckdb_path) if prod_duckdb_path else None,
+        sql_diff_for=lambda path: git_diff_for_path(path, base_ref, root),
+        modified_models=modified_models,
+        base_test_uids=base_test_uids,
+    )
 
 
 def build_impact_payload(
@@ -233,6 +234,9 @@ def build_impact_payload(
             impact_models = closure_models | (under_tests & tagged)
         else:
             impact_models = tagged
+        modified_tests = {
+            uid for uid in modified_tests if models_under_tests(current, {uid}) & impact_models
+        }
 
     # Impact view: modified + downstream closure, plus the models read by changed
     # tests; no upstream parents.
