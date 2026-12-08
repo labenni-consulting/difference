@@ -136,10 +136,15 @@
       };
       // Three groups by what the data diff found; models it did not compare get a fourth only when there are any.
       const groupOf = n => ({ changed: 'changed', new: 'changed', error: 'not built', identical: 'identical', skipped: 'identical' }[modelState(n).cls] || 'not compared');
-      el.innerHTML = ['changed', 'identical', 'not built', 'not compared'].map(g => {
+      // Models the PR deletes or switches off: no table on the CI side, so no data diff to open.
+      const gone = data.removed_models || [];
+      const goneNode = r => '<div class="sidenode" data-removed="' + esc(r.name) + '"><i class="dot removed"></i><span><code>' + esc(r.name).replace(/_/g, '_<wbr>') +
+        '</code><small>' + (r.now_disabled ? 'switched off' : r.was_disabled ? 'deleted · was already switched off' : 'deleted') + '</small></span></div>';
+      const goneHtml = gone.length ? '<div class="side-group" data-group="removed"><span>removed</span><b>' + gone.length + '</b></div>' + gone.map(goneNode).join('') : '';
+      el.innerHTML = (['changed', 'identical', 'not built', 'not compared'].map(g => {
         const ns = list.filter(n => groupOf(n) === g);
         return ns.length ? '<div class="side-group" data-group="' + g + '"><span>' + g + '</span><b>' + ns.length + '</b></div>' + ns.map(node).join('') : '';
-      }).join('') || '<p class="muted" style="padding:0 0.7rem">No models.</p>';
+      }).join('') + goneHtml) || '<p class="muted" style="padding:0 0.7rem">No models.</p>';
     })();
     window.ciMarkSelected = name => document.querySelectorAll('#diff-tree .sidenode').forEach(a => a.classList.toggle('sel', a.dataset.open === name));
 
@@ -376,7 +381,8 @@
     if (removed.length) {
       removedCard.hidden = false;
       document.getElementById('removed-root').innerHTML = removed.map(r =>
-        '<div class="change-block"><code><strong>' + esc(r.name) + '</strong></code> <span class="badge badge-del">removed</span>'
+        '<div class="change-block"><code><strong>' + esc(r.name) + '</strong></code> <span class="badge badge-del">' + (r.now_disabled ? 'switched off' : 'removed') + '</span>'
+        + (r.was_disabled ? ' <span class="muted">was already switched off (<code>enabled=false</code>): nothing built it</span>' : '')
         + ((r.former_children || []).length ? '<div class="muted">was feeding: ' + r.former_children.map(c => '<code>' + esc(c) + '</code>').join(', ') + '</div>' : '<div class="muted">no downstream children</div>')
         + '</div>'
       ).join('');

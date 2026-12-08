@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 from typing import Any
 
-from .manifest import child_map, model_nodes, _node_by_name
+from .manifest import child_map, disabled_nodes, model_nodes, _node_by_name
 
 
 def column_lineage_for_model(
@@ -159,25 +159,46 @@ def contract_changes_for_model(
     return {"enforced": enforced, "breaking": breaking, "added": added}
 
 
+def _ref_names(node: dict[str, Any]) -> set[str]:
+    out: set[str] = set()
+    for ref in node.get("refs") or []:
+        name = ref.get("name") if isinstance(ref, dict) else (ref[-1] if ref else None)
+        if name:
+            out.add(name)
+    return out
+
+
 def removed_models(
     baseline: dict[str, Any], current: dict[str, Any]
 ) -> list[dict[str, Any]]:
-    """Models present in the baseline but gone in the current manifest, with the
+    """Models in the baseline that the PR deletes or switches off, with the
     children they used to feed (now orphaned / re-pointed).
+
+    A model that was already switched off (``enabled=false``) and is now deleted
+    counts too, flagged ``was_disabled``: nothing built it, but its file, tests and
+    any leftover table go with it. A model the PR switches off is flagged
+    ``now_disabled``.
 
     Scoped to the root project package — installed-package models (elementary,
     dbt_artifacts, …) differ between a prod-built baseline and a locally-parsed
     manifest and would otherwise show as spurious removals.
     """
     project = (current.get("metadata") or {}).get("project_name")
-    prev = {
-        n.get("name"): uid
-        for uid, n in model_nodes(baseline).items()
-        if not project or n.get("package_name") == project
-    }
+
+    def own(n: dict[str, Any]) -> bool:
+        return not project or n.get("package_name") == project
+
+    prev = {n.get("name"): uid for uid, n in model_nodes(baseline).items() if own(n)}
+    prev_off = {n.get("name"): n for n in disabled_nodes(baseline, ("model.",)).values() if own(n)}
     curr_names = {n.get("name") for n in model_nodes(current).values()}
+    curr_off = {n.get("name") for n in disabled_nodes(current, ("model.",)).values() if own(n)}
     bchild = child_map(baseline)
     bname = {uid: n.get("name") for uid, n in model_nodes(baseline).items()}
+    off_readers = {
+        n.get("name"): _ref_names(n)
+        for n in disabled_nodes(baseline, ("model.",)).values()
+        if own(n)
+    }
     out: list[dict[str, Any]] = []
     for name in sorted(set(prev) - curr_names):
         children = sorted(
@@ -185,8 +206,14 @@ def removed_models(
             for c in bchild.get(prev[name], [])
             if c.startswith("model.") and bname.get(c)
         )
-        out.append({"name": name, "former_children": children})
-    return out
+        entry: dict[str, Any] = {"name": name, "former_children": children}
+        if name in curr_off:
+            entry["now_disabled"] = True
+        out.append(entry)
+    for name in sorted(set(prev_off) - set(prev) - curr_names - curr_off):
+        children = sorted(n for n, refs in off_readers.items() if name in refs)
+        out.append({"name": name, "former_children": children, "was_disabled": True})
+    return sorted(out, key=lambda r: r["name"])
 
 
 def exposures_impact(

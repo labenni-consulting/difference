@@ -98,7 +98,7 @@ def render_page(payload: dict) -> str:
     <div class="side-label">Models</div>
     <nav id="diff-tree" data-testid="diff-tree" aria-label="Models in this PR"></nav>
     <div class="side-label" id="test-tree-label" hidden>Tests</div>
-    <nav id="test-tree" data-testid="test-tree" aria-label="Changed tests in this PR"></nav>
+    <nav id="test-tree" data-testid="test-tree" aria-label="Changed and deleted tests in this PR"></nav>
   </aside>
   <main>
     <section id="overview" class="panel active">

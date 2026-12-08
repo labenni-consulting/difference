@@ -13,8 +13,16 @@
       const names = Object.keys(labels);
       const tree = document.getElementById('test-tree');
       const mainEl = document.getElementById('test-main');
+      // Deleted tests have nothing left to run: listed under their own heading, not opened.
+      const gone = data.removed_tests || [];
+      const goneHtml = gone.length ? '<div class="side-group" data-group="removed"><span>removed</span><b>' + gone.length + '</b></div>' +
+        gone.map(n => '<div class="sidenode" data-removed-test="' + esc(n) + '"><i class="dot removed"></i><span><code>' + esc(n).replace(/_/g, '_<wbr>') + '</code><small>deleted</small></span></div>').join('') : '';
+      if (tree && gone.length) {
+        document.getElementById('test-tree-label').hidden = false;
+        tree.innerHTML = goneHtml;
+      }
       if (mainEl && !names.length) {
-        mainEl.innerHTML = '<p class="muted" data-testid="test-none">This PR changes no tests.</p>';
+        mainEl.innerHTML = '<p class="muted" data-testid="test-none">This PR changes no tests' + (gone.length ? '; it deletes ' + gone.length + ' (listed on the left).' : '.') + '</p>';
         return;
       }
       if (!tree || !mainEl) return;
@@ -39,7 +47,7 @@
         const st = testState(byName[n]);
         return '<a class="sidenode" href="' + tabUrl('test', encodeURIComponent(n)) + '" data-open-test="' + esc(n) + '"><i class="dot ' + st.cls + '"></i><span><code>' +
           esc(labels[n]).replace(/_/g, '_<wbr>') + '</code><small>' + esc(st.label) + '</small></span></a>';
-      }).join('');
+      }).join('') + goneHtml;
 
       const cell = v => v === null || v === undefined ? '<em class="ddnull">null</em>' : esc(v);
       // `compared` = rows from a side-vs-side comparison, shaped {kind, values}; otherwise plain failing rows.
