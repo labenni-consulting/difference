@@ -267,6 +267,7 @@ details.ddsec[open] > summary { border-bottom: 1px solid var(--line, #e5ded3); m
 .lin-node.exposure rect { fill: #ece6f7; stroke: #7a5bb5; } .lin-swatch.exposure { background: #ece6f7; border-color: #7a5bb5; }
 .lin-node rect { stroke-width: 1.5; } .lin-node.modified rect { stroke-width: 3; } .lin-node.hit rect { stroke: #b3261e; stroke-width: 3.5; }
 .lin-node { cursor: pointer; } .lin-node .lin-name { font: 600 12px ui-monospace, Menlo, monospace; fill: #1b2a41; } .lin-node .lin-sub { font: 11px system-ui, sans-serif; fill: #55606e; }
+.lin-arrow { fill: #8b95a5; }
 .lin-edge { fill: none; stroke: #8b95a5; stroke-width: 1.4; } .lin-edge.hit { stroke: #b3261e; stroke-width: 2.4; }
 .lin-picks, .lin-reach { margin: 8px 0; }
 
@@ -391,9 +392,10 @@ td a { color: var(--navy); text-decoration: none; } td a:hover { text-decoration
   .risk-medium, .ci-exclude-banner, .incremental-gate-banner, .dd-warn { background: #3a2f15; }
   .risk-medium .risk-level, .ci-exclude-banner strong, .incremental-gate-banner strong, .dd-sample { color: #e8a53a; }
   .risk-low { background: #183026; } .risk-low .risk-level { color: #6cc497; }
+  .verdict.risk-high, .verdict.risk-medium, .verdict.risk-low { background: #1d232c; }
   .dd-warn { border-color: #6b5520; }
   .ddcolrow.click:hover td, .ddcolrow.sel td, .ddchip.on { background: #3a3220; }
-  .ddmute { color: #6b7380; }
+  .ddmute, .ddsamecol { color: #8a93a1; }
   .badge-del, .sev-breaking, .ddold, .chip.red, .chip.error { background: #4d1f1f; color: #f3a6a6; }
   .badge-add, .ddnew, .chip.green, .chip.identical { background: #1d3d2a; color: #8fd6a6; }
   .chip, .chip.changed { background: #4a3a12; color: #f3cf7a; }
@@ -412,11 +414,12 @@ td a { color: var(--navy); text-decoration: none; } td a:hover { text-decoration
   .lin-node.changed rect { fill: #3a2f15; } .lin-swatch.changed { background: #3a2f15; }
   .lin-node.identical rect { fill: #1a3324; } .lin-swatch.identical { background: #1a3324; }
   .lin-node.new rect { fill: #1b3550; } .lin-swatch.new { background: #1b3550; }
-  .lin-node.error rect { fill: #3d1d1d; } .lin-swatch.error { background: #3d1d1d; }
+  .lin-node.error rect { fill: #3d1d1d; stroke: #e5675f; } .lin-swatch.error { background: #3d1d1d; border-color: #e5675f; }
   .lin-node.skipped rect { fill: #1d2229; } .lin-swatch.skipped { background: #1d2229; }
   .lin-node.exposure rect { fill: #2b2340; } .lin-swatch.exposure { background: #2b2340; }
   .lin-node.hit rect { stroke: #e06a6a; }
   .lin-node .lin-name { fill: #e6e9ef; } .lin-node .lin-sub { fill: #9aa3b0; }
+  .lin-arrow { fill: #6b7585; }
   .lin-edge { stroke: #6b7585; } .lin-edge.hit { stroke: #e06a6a; }
   .lin-svg.focus .lin-edge.near { stroke: #e6e9ef; }
 }

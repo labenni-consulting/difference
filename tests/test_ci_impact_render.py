@@ -80,3 +80,10 @@ def test_render_always_states_worktree_branch_and_commit_in_sidebar_header():
     ) in out
     assert "<dt>branch</dt><dd><code>feat/theme</code></dd>" in out
     assert "<dt>commit</dt><dd><code>785509b06</code></dd>" in out
+
+
+def test_render_keeps_dark_theme():
+    payload = json.loads((FIX / "payload_sample.json").read_text())
+    out = R.render_page(payload)
+    assert '<meta name="color-scheme" content="light dark"' in out, "color-scheme meta missing: browsers will auto-darken the page"
+    assert "prefers-color-scheme: dark" in out, "dark theme CSS block missing"
