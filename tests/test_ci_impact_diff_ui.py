@@ -8,6 +8,7 @@ import pytest
 
 pw = pytest.importorskip("playwright.sync_api")
 
+from ci_impact import datadiff as D  # noqa: E402
 from ci_impact import demo  # noqa: E402
 from ci_impact.render import render_page  # noqa: E402
 
@@ -341,7 +342,7 @@ def test_model_matched_on_whole_rows_says_so(base_url):
     m.update({"status": "changed", "matched_by": "row", "key": None, "key_source": None, "error": None,
               "rows": [], "rows_same": 5900, "rows_changed": 0, "rows_added": 40, "rows_removed": 0,
               "rows_prod_only": 100, "sampled": {"keep_one_in": 20},
-              "columns": [dict(c, changed_rows=None, pct_same=None) for c in m["columns"] if c["status"] != "key"]})
+              "columns": D._schema_only_columns(*({c["name"]: c[t] for c in m["columns"]} for t in ("type_ci", "type_prod")))})
     srv, url = demo.serve(render_page(payload))
     try:
         with pw.sync_playwright() as p:
@@ -359,6 +360,8 @@ def test_model_matched_on_whole_rows_says_so(base_url):
             assert "1-in-20 row sample" in pg.locator("[data-testid=diff-sampled]").inner_text()
             assert "row sample" in pg.locator("[data-testid=diff-sample-note]").inner_text()
             assert "matched on" not in pg.locator("[data-testid=diff-meta]").inner_text()
+            assert "compared as part of whole rows" in pg.locator("[data-testid=diff-unchanged]").inner_text()
+            assert "unchanged" not in pg.locator("#sec-summary").inner_text().lower()
             assert not errors, errors
             pg.screenshot(path=str(SHOTS / "08b-row-match.png"), full_page=True)
             b.close()

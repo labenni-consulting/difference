@@ -172,7 +172,7 @@
           }).join('') + '</tbody></table>';
         }
         if (ign.length) h += '<p class="ddsame muted" data-testid="diff-ignored">' + ign.length + ' ignored: ' + ign.map(c => esc(c.name) + ' <span title="' + esc(c.reason || '') + '">(' + esc((c.reason || '').split(' (')[0]) + ')</span>').join(', ') + '</p>';
-        if (same.length) h += '<details class="ddsame muted" data-testid="diff-unchanged"><summary>' + same.length + ' unchanged columns</summary>' + same.map(c => esc(c.name) + (c.type_changed ? ' <span title="' + (m.matched_by === 'row' ? 'type changed; rows matched on their values' : c.changed_rows === null ? 'type changed; values not compared (no key)' : 'type changed, values equal when rounded') + '">(' + esc(c.type_prod) + ' → ' + esc(c.type_ci) + ')</span>' : '')).join(', ') + '</details>';
+        if (same.length) h += '<details class="ddsame muted" data-testid="diff-unchanged"><summary>' + same.length + (m.matched_by === 'row' ? ' columns compared as part of whole rows, not one by one' : ' unchanged columns') + '</summary>' + same.map(c => esc(c.name) + (c.type_changed ? ' <span title="' + (m.matched_by === 'row' ? 'type changed; rows matched on their values' : c.changed_rows === null ? 'type changed; values not compared (no key)' : 'type changed, values equal when rounded') + '">(' + esc(c.type_prod) + ' → ' + esc(c.type_ci) + ')</span>' : '')).join(', ') + '</details>';
         return h;
       }
 
@@ -278,7 +278,7 @@
         return '<div class="kpi-row"><div class="kpi"><div class="lbl">rows prod → build</div><div class="val sm">' + fmt(m.rows_prod) + ' → ' + fmt(m.rows_ci) + '</div></div>' +
           '<div class="kpi"><div class="lbl">rows changed</div><div class="val ' + (impact(m) ? 'c-chg' : '') + '">' + est(m, (m.rows_changed || 0) + (m.rows_added || 0) + (m.rows_removed || 0)) + share + '</div>' + deltaSub + '</div>' +
           '<div class="kpi"><div class="lbl">columns</div><div class="val"><span class="cc-add">+' + cc('added') + '</span> <span class="cc-rem">−' + cc('removed') + '</span> <span class="cc-chg">~' + cc('changed') + '</span></div></div>' +
-          '<div class="kpi"><div class="lbl">unchanged</div><div class="val">' + cc('same') + ' <span class="muted sm">columns</span></div></div></div>' +
+          '<div class="kpi"><div class="lbl">' + (m.matched_by === 'row' ? 'compared as whole rows' : 'unchanged') + '</div><div class="val">' + cc('same') + ' <span class="muted sm">columns</span></div></div></div>' +
           bar(m, false) + '<p class="ddlegend ddnums">' + est(m, m.rows_same) + ' same' +
           (m.rows_changed ? ' · <span class="c-chg">' + est(m, m.rows_changed) + ' changed</span>' : '') + (m.rows_added ? ' · <span class="c-add">+' + est(m, m.rows_added) + '</span>' : '') +
           (m.rows_removed ? ' · <span class="c-rem">−' + est(m, m.rows_removed) + '</span>' : '') + ' <span class="muted">(grey same · orange changed · green new · red removed)</span></p>';
