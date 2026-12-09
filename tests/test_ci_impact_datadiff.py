@@ -1126,3 +1126,29 @@ def test_partial_values_warning_only_when_partial_and_rows_changed(partial):
     assert "partial_values_warning" not in build(False)
     partial.execute("update ci.fct set amt = 20 where id = 2")
     assert "partial_values_warning" not in build(True)
+
+
+def test_where_limits_both_sides(con):
+    """Only the filtered rows are compared: the red items (1, 4, 5) leave out the colour change of item 2."""
+    r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"), ci=("ci", "dim_item"),
+                     primary_key="item_no", dialect="duckdb", where="color = 'red'")
+    assert r["where"] == "color = 'red'"
+    assert (r["rows_prod"], r["rows_ci"]) == (2, 2)
+    assert (r["rows_same"], r["rows_changed"], r["rows_added"], r["rows_removed"]) == (1, 0, 1, 1)
+    assert {(x["kind"], x["key"]) for x in r["rows"]} == {("added", "5"), ("removed", "4")}
+
+
+def test_where_with_sampling_and_without_key(con):
+    r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"), ci=("ci", "dim_item"),
+                     primary_key="item_no", dialect="duckdb", where="item_no <= 3", max_rows=0, sample_mod=1)
+    assert r["sampled"] == {"keep_one_in": 1}
+    assert (r["rows_same"], r["rows_changed"], r["rows_added"], r["rows_removed"]) == (2, 1, 0, 0)
+    nk = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"), ci=("ci", "dim_item"),
+                      primary_key=None, dialect="duckdb", where="item_no <= 3")
+    assert (nk["rows_same"], nk["rows_added"], nk["rows_removed"]) == (2, 1, 1)
+
+
+def test_where_on_new_model(con):
+    r = D.diff_model(runner(con), model="dim_item", prod=None, ci=("ci", "dim_item"),
+                     primary_key="item_no", dialect="duckdb", where="item_no > 2")
+    assert r["rows_ci"] == 2 and {x["key"] for x in r["rows"]} == {"3", "5"}
