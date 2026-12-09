@@ -257,7 +257,7 @@
         if (m.status === 'no_key') w += '<p class="dd-warn" data-testid="diff-nokey">No key to match rows on — only row counts and columns are compared. Declare a primary key, a <code>unique</code> test, or set <code>meta.pr_impact_pk</code>.</p>';
         else if (m.error) w += '<p class="dd-warn" data-testid="diff-error">' + esc(m.error) + '</p>';
         if (m.dup_keys) w += '<p class="dd-warn" data-testid="diff-dup">Key <code>' + esc(m.key) + '</code> is not unique (prod: ' + fmt(m.dup_keys.prod) + ' keys, CI: ' + fmt(m.dup_keys.ci) + ' keys occur more than once). Those keys are left out of this diff.</p>';
-        if (m.rows_prod_only) w += '<p class="dd-warn" data-testid="diff-prod-only-model">' + est(m, m.rows_prod_only) + ' rows exist only in prod. The CI build holds part of the data, so only the ' + est(m, m.rows_ci) + ' rows it built are compared. A row this PR deletes would also land here.</p>';
+        if (m.rows_prod_only) w += '<p class="dd-warn" data-testid="diff-prod-only-model">' + est(m, m.rows_prod_only) + ' rows exist only in prod. The CI build holds part of the data, so only the ' + fmt(m.rows_ci) + ' rows it built are compared. A row this PR deletes would also land here.</p>';
         if (m.sampled) w += '<p class="dd-warn" data-testid="diff-sampled">Compared on a 1-in-' + m.sampled.keep_one_in + ' key sample (table too large to join in full). Counts marked ≈ are scaled up from it.</p>';
         return w;
       }

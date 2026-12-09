@@ -108,7 +108,7 @@
         if (d.status === 'identical') return { cls: 'identical', label: 'identical' };
         const rows = ddRows(d);
         if (d.status === 'no_key' && !rows) return { cls: 'changed', label: 'no key' };
-        return { cls: 'changed', label: rows || d.status === 'changed' ? (sampleK(d) > 1 ? '≈' : '') + fmtN(rows) + ' rows' : 'schema change' };
+        return { cls: 'changed', label: rows ? (sampleK(d) > 1 ? '≈' : '') + fmtN(rows) + ' rows' : 'schema change' };
       }
       const sk = ddSkipBy[n];
       if (sk) return { cls: 'skipped', label: sk.reason === 'not modified' ? 'not edited' : /added columns/.test(sk.reason || '') ? 'new columns unused' : 'parents identical' };
