@@ -89,12 +89,17 @@ def _run_datadiff(
         row_limit=int(cfg.get("datadiff_row_limit", 100)),
         max_rows=int(cfg.get("datadiff_max_rows", 5_000_000)),
         sample_mod=int(cfg.get("datadiff_sample_mod", 20)),
+        ci_partial=bool(cfg.get("datadiff_ci_partial", False)),
         column_edges={m["name"]: m.get("column_edges") or [] for m in payload.get("models") or []},
         model_code={
             m["name"]: {
                 "path": m.get("path"),
                 "sql_diff": m.get("sql_diff"),
                 "sql": (_node_by_name(current, m["name"]) or {}).get("raw_code"),
+                "compiled_sql": (_node_by_name(current, m["name"]) or {}).get("compiled_code"),
+                "alias": (_node_by_name(current, m["name"]) or {}).get("alias"),
+                "identifier": ((_node_by_name(current, m["name"]) or {}).get("relation_name") or "")
+                .replace('"', "").split(".")[-1] or None,
             }
             for m in payload.get("models") or []
         },
