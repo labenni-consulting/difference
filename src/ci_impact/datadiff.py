@@ -267,8 +267,15 @@ def diff_model(
     round_decimals: int | None = None,
     key_source: str | None = None,
     exclude_columns: dict[str, str] | None = None,
+    ci_partial: bool = False,
 ) -> dict[str, Any]:
-    """Diff one model. Never raises: failures come back as ``status: error``."""
+    """Diff one model. Never raises: failures come back as ``status: error``.
+
+    ``ci_partial``: the CI build holds only part of the data (e.g. ``dbt --sample``), so a
+    key that exists only in prod was most likely not built, not removed. Those keys are
+    counted in ``rows_prod_only`` instead of ``rows_removed`` and do not make the model
+    "changed": only the rows both sides hold are compared.
+    """
     out: dict[str, Any] = {
         "model": model,
         "key": primary_key,
@@ -281,6 +288,7 @@ def diff_model(
         "rows_changed": 0,
         "rows_added": 0,
         "rows_removed": 0,
+        "rows_prod_only": 0,
         "columns": [],
         "rows": [],
         "sampled": None,
@@ -325,6 +333,8 @@ def diff_model(
             )
             out["rows_added"] = max(0, (out["rows_ci"] or 0) - (out["rows_prod"] or 0))
             out["rows_removed"] = max(0, (out["rows_prod"] or 0) - (out["rows_ci"] or 0))
+            if ci_partial:
+                out["rows_prod_only"], out["rows_removed"] = out["rows_removed"], 0
             out["columns"] = _schema_only_columns(ci_cols, prod_cols)
             if added_cols or removed_cols or out["rows_prod"] != out["rows_ci"]:
                 out["status"] = "no_key"
@@ -363,6 +373,8 @@ def diff_model(
         summ = run(build_summary_sql(prod_src, ci_src, keys, shared))[0]
         out["rows_added"] = int(summ["n_added"])
         out["rows_removed"] = int(summ["n_removed"])
+        if ci_partial:
+            out["rows_prod_only"], out["rows_removed"] = out["rows_removed"], 0
         n_both = int(summ["n_both"])
         changed_per_col = {c: int(summ[f"d_{i}"]) for i, c in enumerate(cols)}
         to_empty = {c: int(summ[f"e_{i}"]) for i, c in enumerate(cols)}
@@ -381,15 +393,18 @@ def diff_model(
                                  "pct_same": None, "type_prod": None, "type_ci": ci_cols[c]})
             else:
                 n = changed_per_col[c]
-                col_rows.append({
+                row = {
                     "name": c,
-                    "status": "changed" if n or not shared[c] else "same",
+                    "status": "changed" if n or _type_changed(shared, c) else "same",
                     "changed_rows": n,
                     "pct_same": round(100.0 * (n_both - n) / n_both, 2) if n_both else None,
                     "to_empty": to_empty[c],
                     "type_prod": prod_cols[c],
                     "type_ci": ci_cols[c],
-                })
+                }
+                if not shared[c]:
+                    row["type_changed"] = True
+                col_rows.append(row)
         for c in removed_cols:
             col_rows.append({"name": c, "status": "removed", "changed_rows": None,
                              "pct_same": None, "type_prod": prod_cols[c], "type_ci": None})
@@ -399,14 +414,13 @@ def diff_model(
         out["rows_changed"] = _rows_with_any_diff(run, prod_src, ci_src, keys, shared, cols)
         out["rows_same"] = n_both - out["rows_changed"]
 
-        out["rows"] = _samples(run, prod_src, ci_src, keys, shared, cols, row_limit)
+        out["rows"] = _samples(run, prod_src, ci_src, keys, shared, cols, row_limit,
+                               kinds=("changed", "added") if ci_partial else ("changed", "added", "removed"))
         for cr in [c for c in col_rows if c["status"] == "changed" and c.get("changed_rows")][:MAX_TRANSITION_COLUMNS]:
             cr["transitions"] = _transitions(run, prod_src, ci_src, keys, shared, cr["name"])
             cr["profile"] = _profile_pair(run, prod_src, ci_src, cr["name"], cr["type_prod"], cr["type_ci"])
         out["built"] = _built_at(run, prod, ci, ignored)
-        schema_changed = bool(added_cols or removed_cols) or any(
-            not same for c, same in shared.items()
-        )
+        schema_changed = bool(added_cols or removed_cols) or any(_type_changed(shared, c) for c in shared)
         if (out["rows_changed"] or out["rows_added"] or out["rows_removed"]
                 or rows_changed or schema_changed):
             out["status"] = "changed"
@@ -417,10 +431,22 @@ def diff_model(
         return out
 
 
+def _type_changed(shared: Cmp, col: str) -> bool:
+    """A real type change. Two fractional types (``double`` vs ``decimal(18,2)``) are compared
+    on their rounded values, so a different spelling of "a number with decimals" is no change
+    of its own: when the values match, the column is the same."""
+    return not shared[col] and col not in shared.numeric
+
+
 def _schema_only_columns(ci_cols: dict[str, str], prod_cols: dict[str, str]) -> list[dict[str, Any]]:
     res = []
     for c, t in ci_cols.items():
-        st = "added" if c not in prod_cols else ("changed" if prod_cols[c] != t else "same")
+        if c not in prod_cols:
+            st = "added"
+        elif prod_cols[c] == t or (_is_fractional(prod_cols[c]) and _is_fractional(t)):
+            st = "same"
+        else:
+            st = "changed"
         res.append({"name": c, "status": st, "changed_rows": None, "pct_same": None,
                     "type_prod": prod_cols.get(c), "type_ci": t})
     for c, t in prod_cols.items():
@@ -532,9 +558,10 @@ def _new_samples(
 def _samples(
     run: Run, prod_src: str, ci_src: str, keys: list[str],
     shared: Cmp, cols: list[str], limit: int,
+    kinds: tuple[str, ...] = ("changed", "added", "removed"),
 ) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    for kind in ("changed", "added", "removed"):
+    for kind in kinds:
         for rec in run(build_sample_sql(prod_src, ci_src, keys, shared, kind, limit)):
             key = " · ".join(str(_jsonable(rec[f"k_{i}"])) for i in range(len(keys)))
             cells: dict[str, dict[str, Any]] = {}
@@ -560,8 +587,14 @@ def walk(
     edges: list[dict[str, str]],
     modified: set[str],
     diff_one: Callable[[str], dict[str, Any]],
+    reads: Callable[[str, str], set[str] | None] | None = None,
 ) -> dict[str, Any]:
-    """Diff models in topological order, skipping branches whose parents are identical."""
+    """Diff models in topological order, skipping branches whose parents are identical.
+
+    ``reads(child, parent)`` gives the parent columns the child reads (``None`` = unknown).
+    A parent whose only change is new columns the child does not read leaves the child's
+    data as it was, so the child is skipped too.
+    """
     parents: dict[str, list[str]] = {m: [] for m in models}
     for e in edges:
         if e.get("to") in models and e.get("from") in models:
@@ -573,11 +606,14 @@ def walk(
         ps = sorted(set(parents[m]))
         changed_parents = [
             p for p in ps
-            if results.get(p, {}).get("status") in changed_status or results.get(p, {}).get("dup_keys")
+            if (results.get(p, {}).get("status") in changed_status or results.get(p, {}).get("dup_keys"))
+            and not _only_unread_new_columns(results[p], reads(m, p) if reads else None)
         ]
         if m not in modified and not changed_parents:
-            skipped.append({"model": m, "parents": ps,
-                            "reason": "no parent changed" if ps else "not modified"})
+            unread = [p for p in ps if results.get(p, {}).get("status") == "changed"]
+            reason = ("parent only added columns this model does not read" if unread
+                      else "no parent changed" if ps else "not modified")
+            skipped.append({"model": m, "parents": ps, "reason": reason})
             continue
         res = diff_one(m)
         res["role"] = "modified" if m in modified else "downstream"
@@ -592,6 +628,58 @@ def walk(
         results[m] = res
     ordered = [results[m] for m in topo_order(models, edges) if m in results]
     return {"models": ordered, "skipped": skipped}
+
+
+def _only_unread_new_columns(parent: dict[str, Any], read: set[str] | None) -> bool:
+    """True when the parent's only change is added columns, and the child reads none of them."""
+    if read is None or parent.get("status") != "changed" or parent.get("dup_keys"):
+        return False
+    if parent.get("rows_changed") or parent.get("rows_added") or parent.get("rows_removed"):
+        return False
+    moved = [c for c in parent.get("columns", []) if c["status"] in ("changed", "added", "removed")]
+    return bool(moved) and all(c["status"] == "added" and c["name"].lower() not in read for c in moved)
+
+
+def _star_from(sql: str, parent: str) -> bool:
+    """Does the SQL take ``*`` straight from ``parent`` (``select * from <parent>``,
+    ``<alias>.*`` on it, or ``dbt_utils.star(ref('<parent>'))``)? A ``*`` over a CTE is fine:
+    the CTE names its own columns. Works on raw (``ref('x')``) and compiled (``"db"."s"."x"``) SQL."""
+    name = re.escape(parent)
+    rel_ = (rf"(?:\{{\{{\s*ref\(\s*['\"]{name}['\"]\s*\)\s*\}}\}}"
+            rf"|(?:\"?\w+\"?\.)*\"?{name}\"?(?![\w\"]))")
+    if re.search(rf"select\s+\*\s+from\s+{rel_}", sql, re.IGNORECASE):
+        return True
+    if re.search(rf"star\s*\([^)]*ref\(\s*['\"]{name}['\"]", sql, re.IGNORECASE):
+        return True
+    for m in re.finditer(rf"{rel_}\s+(?:as\s+)?(\w+)", sql, re.IGNORECASE):
+        if re.search(rf"\b{re.escape(m.group(1))}\.\*", sql):
+            return True
+    return False
+
+
+
+def column_reads(
+    edges_by_model: dict[str, list[dict[str, Any]]],
+    sql_by_model: dict[str, str | None] | None = None,
+) -> Callable[[str, str], set[str] | None]:
+    """``reads(child, parent)``: the parent columns the child may read, ``None`` when unknown.
+
+    Column lineage only covers output columns, so every word of the child's SQL is added
+    too (a column used in a ``where`` or ``join``); pass compiled SQL so macro bodies count.
+    Without SQL, or with a ``*`` taken straight from the parent, the answer is ``None``: the
+    child is treated as reading everything.
+    """
+    sqls = sql_by_model or {}
+
+    def reads(child: str, parent: str) -> set[str] | None:
+        sql = sqls.get(child)
+        if not sql or _star_from(sql, parent):
+            return None
+        words = {w.lower() for w in re.findall(r"\w+", sql)}
+        edges = edges_by_model.get(child) or []
+        return words | {str(e.get("source_column")).lower() for e in edges
+                        if str(e.get("source_table", "")).split(".")[-1] == parent and e.get("source_column")}
+    return reads
 
 
 def annotate_column_causes(block: dict[str, Any], edges_by_model: dict[str, list[dict[str, Any]]]) -> None:
@@ -709,6 +797,7 @@ def summarize(block: dict[str, Any]) -> dict[str, Any]:
         "rows_changed": sum(m["rows_changed"] for m in ms),
         "rows_added": sum(m["rows_added"] for m in ms),
         "rows_removed": sum(m["rows_removed"] for m in ms),
+        "rows_prod_only": sum(m.get("rows_prod_only") or 0 for m in ms),
     }
 
 
@@ -729,6 +818,7 @@ def build_datadiff_payload(
     key_source_for: Callable[[str], str | None] | None = None,
     model_code: dict[str, dict[str, Any]] | None = None,
     exclude_for: Callable[[str], dict[str, str]] | None = None,
+    ci_partial: bool = False,
 ) -> dict[str, Any]:
     def one(m: str) -> dict[str, Any]:
         try:
@@ -737,18 +827,22 @@ def build_datadiff_payload(
             return {
                 "model": m, "key": key_for(m), "key_source": None, "round_decimals": None,
                 "status": "error", "rows_prod": None, "rows_ci": None, "rows_same": 0,
-                "rows_changed": 0, "rows_added": 0, "rows_removed": 0, "columns": [], "rows": [],
+                "rows_changed": 0, "rows_added": 0, "rows_removed": 0, "rows_prod_only": 0, "columns": [], "rows": [],
                 "sampled": None, "dup_keys": None, "identical_by_hash": False, "error": str(exc),
             }
         return diff_model(run, model=m, prod=prod, ci=ci, primary_key=key_for(m),
                           dialect=dialect, row_limit=row_limit, max_rows=max_rows,
                           sample_mod=sample_mod, round_decimals=round_decimals,
                           key_source=key_source_for(m) if key_source_for else None,
-                          exclude_columns=exclude_for(m) if exclude_for else None)
+                          exclude_columns=exclude_for(m) if exclude_for else None,
+                          ci_partial=ci_partial)
 
-    block = walk(models, edges, modified, one)
+    sql_by_model = {m: (info or {}).get("compiled_sql") or (info or {}).get("sql")
+                    for m, info in (model_code or {}).items()}
+    block = walk(models, edges, modified, one, reads=column_reads(column_edges or {}, sql_by_model))
     annotate_column_causes(block, column_edges or {})
     annotate_code(block, column_edges or {}, model_code or {})
     block["enabled"] = True
+    block["ci_partial"] = ci_partial
     block["summary"] = summarize(block)
     return block

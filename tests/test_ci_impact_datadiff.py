@@ -741,3 +741,113 @@ def test_enrich_datadiff_duckdb_with_prod_cache(tmp_path):
     assert by_model["dim_item"]["rows_added"] == 1
     assert by_model["dim_item"]["rows_removed"] == 0
     assert by_model["dim_new"]["status"] == "new"
+
+
+# --- CI builds only part of the data (dbt --sample) -------------------------------------
+
+@pytest.fixture()
+def partial(con):
+    """prod holds 6 rows; the CI build only rows 1-3, identical to prod."""
+    con.execute("create table prod.fct as select * from (values "
+                "(1,10.0),(2,20.0),(3,30.0),(4,40.0),(5,50.0),(6,60.0)) t(id,amt)")
+    con.execute("create table ci.fct as select * from prod.fct where id <= 3")
+    return con
+
+
+def test_partial_ci_build_counts_prod_only_rows_apart(partial):
+    r = D.diff_model(runner(partial), model="fct", prod=("prod", "fct"), ci=("ci", "fct"),
+                     primary_key="id", dialect="duckdb", ci_partial=True)
+    assert r["status"] == "identical"
+    assert (r["rows_same"], r["rows_removed"], r["rows_prod_only"]) == (3, 0, 3)
+    assert not [x for x in r["rows"] if x["kind"] == "removed"]
+
+
+def test_without_partial_flag_missing_rows_stay_removed(partial):
+    r = D.diff_model(runner(partial), model="fct", prod=("prod", "fct"), ci=("ci", "fct"),
+                     primary_key="id", dialect="duckdb")
+    assert r["status"] == "changed" and (r["rows_removed"], r["rows_prod_only"]) == (3, 0)
+
+
+def test_partial_build_still_reports_a_change_in_the_rows_it_built(partial):
+    partial.execute("update ci.fct set amt = 99 where id = 2")
+    r = D.diff_model(runner(partial), model="fct", prod=("prod", "fct"), ci=("ci", "fct"),
+                     primary_key="id", dialect="duckdb", ci_partial=True)
+    assert r["status"] == "changed" and r["rows_changed"] == 1 and r["rows_prod_only"] == 3
+
+
+def test_partial_build_without_key_counts_prod_only_rows_apart(partial):
+    r = D.diff_model(runner(partial), model="fct", prod=("prod", "fct"), ci=("ci", "fct"),
+                     primary_key=None, dialect="duckdb", ci_partial=True)
+    assert r["status"] == "no_key" and (r["rows_removed"], r["rows_prod_only"]) == (0, 3)
+
+
+def test_double_versus_decimal_with_equal_values_is_no_change(con):
+    con.execute("create table prod.num as select 1 as id, cast(12.5 as double) as amt")
+    con.execute("create table ci.num as select 1 as id, cast(12.5 as decimal(18,2)) as amt")
+    r = D.diff_model(runner(con), model="num", prod=("prod", "num"), ci=("ci", "num"),
+                     primary_key="id", dialect="duckdb", round_decimals=4)
+    c = {x["name"]: x for x in r["columns"]}["amt"]
+    assert r["status"] == "identical" and c["status"] == "same" and c["type_changed"]
+
+
+def test_double_versus_decimal_without_key_is_no_schema_change():
+    cols = D._schema_only_columns({"amt": "DECIMAL(18,2)"}, {"amt": "DOUBLE"})
+    assert cols[0]["status"] == "same"
+
+
+def _added_column_parent(m):
+    if m == "fct":
+        return {"model": m, "status": "changed", "rows_changed": 0, "rows_added": 0, "rows_removed": 0,
+                "columns": [{"name": "id", "status": "key"}, {"name": "doc_type", "status": "added"}]}
+    return {"model": m, "status": "changed", "rows_changed": 5, "rows_added": 0, "rows_removed": 0, "columns": []}
+
+
+def _walk_children(sql_by_child):
+    edges = [{"from": "fct", "to": c} for c in sql_by_child]
+    reads = D.column_reads({}, sql_by_child)
+    return D.walk({"fct", *sql_by_child}, edges, {"fct"}, _added_column_parent, reads=reads)
+
+
+def test_child_that_does_not_read_a_new_parent_column_is_skipped():
+    out = _walk_children({"agg": "select id, sum(amt) from {{ ref('fct') }} group by id"})
+    assert [m["model"] for m in out["models"]] == ["fct"]
+    assert out["skipped"][0]["reason"] == "parent only added columns this model does not read"
+
+
+def test_child_that_filters_on_the_new_column_is_diffed():
+    out = _walk_children({"agg": "select id from {{ ref('fct') }} where doc_type = 2"})
+    assert "agg" in [m["model"] for m in out["models"]]
+
+
+@pytest.mark.parametrize("sql", [
+    "select * from {{ ref('fct') }}",
+    'select f.* from "db"."marts"."fct" as f',
+    "select {{ dbt_utils.star(from=ref('fct')) }} from {{ ref('fct') }}",
+    None,  # no SQL: unknown, so diff it
+])
+def test_child_that_may_read_every_parent_column_is_diffed(sql):
+    out = _walk_children({"agg": sql})
+    assert "agg" in [m["model"] for m in out["models"]]
+
+
+def test_star_over_a_cte_does_not_count_as_reading_the_parent():
+    sql = "with f as (select id from {{ ref('fct') }}) select * from f"
+    out = _walk_children({"agg": sql})
+    assert [m["model"] for m in out["models"]] == ["fct"]
+
+
+def test_a_parent_with_changed_rows_always_cascades():
+    out = D.walk({"p", "c"}, [{"from": "p", "to": "c"}], {"p"},
+                 lambda m: {"model": m, "status": "changed", "rows_changed": 1, "rows_added": 0,
+                            "rows_removed": 0, "columns": [{"name": "x", "status": "added"}]},
+                 reads=lambda c, p: set())
+    assert [m["model"] for m in out["models"]] == ["p", "c"]
+
+
+def test_build_payload_marks_partial_and_sums_prod_only(partial):
+    block = D.build_datadiff_payload(
+        runner(partial), models={"fct"}, edges=[], modified={"fct"},
+        relation_for=lambda m: (("prod", "fct"), ("ci", "fct")), key_for=lambda m: "id",
+        dialect="duckdb", ci_partial=True)
+    assert block["ci_partial"] is True and block["summary"]["rows_prod_only"] == 3
+    assert block["summary"]["rows_removed"] == 0

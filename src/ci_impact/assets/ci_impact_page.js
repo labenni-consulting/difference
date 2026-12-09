@@ -107,10 +107,11 @@
         if (d.status === 'new') return { cls: 'new', label: 'new' };
         if (d.status === 'identical') return { cls: 'identical', label: 'identical' };
         const rows = ddRows(d);
+        if (d.status === 'no_key' && !rows) return { cls: 'changed', label: 'no key' };
         return { cls: 'changed', label: rows || d.status === 'changed' ? (sampleK(d) > 1 ? '≈' : '') + fmtN(rows) + ' rows' : 'schema change' };
       }
       const sk = ddSkipBy[n];
-      if (sk) return { cls: 'skipped', label: sk.reason === 'not modified' ? 'not edited' : 'parents identical' };
+      if (sk) return { cls: 'skipped', label: sk.reason === 'not modified' ? 'not edited' : /added columns/.test(sk.reason || '') ? 'new columns unused' : 'parents identical' };
       return { cls: 'unknown', label: ddData.enabled ? 'not compared' : 'no data diff' };
     }
     // Opening a model (sidebar, Overview, Lineage) switches to the Data diff tab without a page load.
