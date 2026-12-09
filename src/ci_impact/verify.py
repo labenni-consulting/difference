@@ -24,7 +24,8 @@ import urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
 
-from .urls import docglow_preview_url
+from .payload import load_config
+from .urls import ci_check_urls
 
 ROOT = Path(os.environ.get("CI_IMPACT_ROOT") or Path.cwd())
 SWA_NAME = os.environ.get("CI_IMPACT_SWA_NAME", "")
@@ -237,7 +238,7 @@ def main() -> int:
     args = parser.parse_args()
 
     pr = args.pr
-    base = (args.base_url or docglow_preview_url(pr)).rstrip("/")
+    base, overview_url = ci_check_urls(load_config(), pr, args.base_url)
     failures = 0
 
     if args.browser:
@@ -288,7 +289,6 @@ def main() -> int:
             route_ok = False
 
     live_html: str | None = None
-    overview_url = f"{base}/ci/overview?pr={pr}"
     if route_ok and args.browser:
         print("\n=== Live deployed HTML (Playwright --browser) ===")
         try:
@@ -387,7 +387,7 @@ def main() -> int:
                 )
 
                 dom_errors = verify_deployed_dom(
-                    base_url=base, pr=pr, payload=payload
+                    base_url=base, pr=pr, payload=payload, overview_url=overview_url
                 )
                 checks = getattr(verify_deployed_dom, "last_checks", [])
                 print(format_check_report(checks))

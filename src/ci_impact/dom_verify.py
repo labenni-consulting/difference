@@ -37,6 +37,7 @@ def verify_deployed_dom(
     pr: str,
     payload: dict,
     auth_state_path: Path | None = None,
+    overview_url: str | None = None,
 ) -> list[str]:
     """Visit each /ci/* tab with Playwright and assert rendered text matches payload."""
     from playwright.sync_api import sync_playwright
@@ -59,7 +60,7 @@ def verify_deployed_dom(
         page = context.new_page()
         try:
             # --- overview ---
-            overview_url = f"{base}/ci/overview?pr={pr}"
+            overview_url = overview_url or f"{base}/ci/overview?pr={pr}"
             page.goto(overview_url, wait_until="domcontentloaded", timeout=120_000)
             if "login.microsoftonline.com" in page.url or "/.auth/login" in page.url:
                 browser.close()

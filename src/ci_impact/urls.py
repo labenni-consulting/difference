@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from .manifest import unique_id_for_model
 
@@ -41,9 +41,28 @@ def ci_page_url(cfg: dict[str, Any], pr_number: str, base: str) -> str:
     a per-PR static site slot; without it the page is served under ``base``.
     """
     template = cfg.get("ci_page_url_template")
-    if template:
-        return template.format(pr=pr_number)
+    if template and pr_number:
+        return template.format(pr=pr_number).strip()
     return f"{base}/ci/overview?pr={pr_number}"
+
+
+def ci_check_urls(
+    cfg: dict[str, Any], pr_number: str, base_override: str | None = None
+) -> tuple[str, str]:
+    """(host base, overview URL) the verify scripts should check.
+
+    An explicit ``base_override`` (--base-url) wins and keeps the old
+    ``{base}/ci/overview`` shape. Otherwise the overview is the link the PR
+    comment uses, and the other /ci routes are checked on that link's host.
+    """
+    if base_override:
+        base = base_override.rstrip("/")
+        return base, f"{base}/ci/overview?pr={pr_number}"
+    overview = ci_page_url(cfg, pr_number, docglow_preview_url(pr_number))
+    parts = urlsplit(overview)
+    if cfg.get("ci_page_url_template") and parts.scheme and parts.netloc:
+        return f"{parts.scheme}://{parts.netloc}", overview
+    return docglow_preview_url(pr_number), overview
 
 
 def _hash_route_url(base: str, route: str) -> str:
