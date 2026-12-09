@@ -172,7 +172,7 @@
           }).join('') + '</tbody></table>';
         }
         if (ign.length) h += '<p class="ddsame muted" data-testid="diff-ignored">' + ign.length + ' ignored: ' + ign.map(c => esc(c.name) + ' <span title="' + esc(c.reason || '') + '">(' + esc((c.reason || '').split(' (')[0]) + ')</span>').join(', ') + '</p>';
-        if (same.length) h += '<details class="ddsame muted" data-testid="diff-unchanged"><summary>' + same.length + ' unchanged columns</summary>' + same.map(c => esc(c.name) + (c.type_changed ? ' <span title="type changed, values equal when rounded">(' + esc(c.type_prod) + ' → ' + esc(c.type_ci) + ')</span>' : '')).join(', ') + '</details>';
+        if (same.length) h += '<details class="ddsame muted" data-testid="diff-unchanged"><summary>' + same.length + ' unchanged columns</summary>' + same.map(c => esc(c.name) + (c.type_changed ? ' <span title="' + (c.changed_rows === null ? 'type changed; values not compared (no key)' : 'type changed, values equal when rounded') + '">(' + esc(c.type_prod) + ' → ' + esc(c.type_ci) + ')</span>' : '')).join(', ') + '</details>';
         return h;
       }
 

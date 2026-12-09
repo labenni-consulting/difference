@@ -868,6 +868,29 @@ def test_star_not_taken_from_the_parent_is_not_a_read(sql):
     assert not D._star_from(sql, "fct")
 
 
+@pytest.mark.parametrize("sql, expected", [
+    ("select *, extract(year from d) as y from {{ ref('fct') }}", True),
+    ("select *, (a is distinct from b) as ch from {{ ref('fct') }}", True),
+    ("select *, (select max(x) from t) as m from {{ ref('fct') }}", True),
+    ("select * -- from here\n from {{ ref('fct') }}", True),
+    ("select *, 'a;b' as s from {{ ref('fct') }}", True),
+    ("select * from final union all select * from {{ ref('fct') }}", True),
+    ("select * from final f join {{ ref('fct') }} g using(id)", True),
+    ("select *\n, 1 as x\nfrom {{ ref('fct') }}", True),
+    ("select a.*, b.id from {{ ref('fct') }} a join x b on 1=1", True),
+    ("select b.*, a.id from {{ ref('fct') }} a join x b on 1=1", False),
+    ("select * from {{ ref('fct') }} qualify row_number() over () = 1", True),
+    ("select distinct * exclude (x) from {{ ref('fct') }}", True),
+    ("with a as (select id from {{ ref('fct') }}) select * from final", False),
+    ("select fct.amt * 2 as y from {{ ref('fct') }}", False),
+    ("select count(*) from {{ ref('fct') }}", False),
+    ("with a as (select * from final) select id from {{ ref('fct') }}", False),
+    ("select * from (select id from {{ ref('fct') }}) t", False),
+])
+def test_star_from_structural_cases(sql, expected):
+    assert D._star_from(sql, "fct") is expected
+
+
 def test_star_from_parent_found_by_its_alias_in_compiled_sql():
     out = D.walk({"fct", "agg"}, [{"from": "fct", "to": "agg"}], {"fct"}, _added_column_parent,
                  reads=D.column_reads({}, {"agg": ['select * from "db"."s"."fct_sales"', "select id from {{ ref('fct') }}"]},

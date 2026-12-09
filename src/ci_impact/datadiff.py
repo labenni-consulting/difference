@@ -644,24 +644,85 @@ def _only_unread_new_columns(parent: dict[str, Any], read: set[str] | None) -> b
     return bool(moved) and all(c["status"] == "added" and c["name"].lower() not in read for c in moved)
 
 
+_PARENT = "__parent__"
+_NOT_ALIAS = {"join", "inner", "left", "right", "full", "cross", "natural", "outer", "on", "using", "lateral",
+              "tablesample", "pivot", "unpivot", "asof", "semi", "anti"}
+_FROM_END = {"where", "group", "having", "order", "limit", "qualify", "window", "union", "intersect", "except"}
+_STRIP = re.compile(r"--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'", re.DOTALL)
+
+
 def _star_from(sql: str, parent: str, relation_names: tuple[str, ...] = ()) -> bool:
-    """Does the SQL take ``*`` straight from ``parent``? Covers ``select [distinct] * [exclude/replace (...)]
-    [, x] from <parent>``, ``<parent>.*`` or ``<alias>.*`` on it, and ``dbt_utils.star(ref('<parent>'))``.
+    """Does the SQL take ``*`` straight from ``parent``? True for a ``select`` whose list has a top-level
+    ``*`` (optionally ``distinct``, ``exclude/replace (...)``, other columns) over a from-clause that names the
+    parent, or a ``<parent>.*`` / ``<alias>.*`` item, or ``dbt_utils.star(ref('<parent>'))``.
     ``<parent>`` is the model name, its ``ref('x')`` / ``ref('pkg', 'x')`` call, or any name in
-    ``relation_names`` (the alias or identifier of its relation). A ``*`` over a CTE is fine:
-    the CTE names its own columns. Works on raw and compiled (``"db"."s"."x"``) SQL."""
+    ``relation_names`` (the alias or identifier of its relation). A ``*`` over a CTE or another table is
+    fine: that one names its own columns. Comments and string literals are ignored; ``from`` inside
+    parentheses (``extract(year from d)``) or after ``distinct`` is not the select's ``from``.
+    Works on raw and compiled (``"db"."s"."x"``) SQL."""
     names = "|".join(re.escape(n) for n in dict.fromkeys((parent, *relation_names)) if n)
     ref_ = rf"\{{\{{\s*ref\(\s*(?:['\"][^'\"]+['\"]\s*,\s*)?['\"](?:{names})['\"]\s*\)\s*\}}\}}"
-    rel_ = rf"(?:{ref_}|(?:\"?\w+\"?\.)*\"?(?:{names})\"?(?![\w\"]))"
-    gap = r"(?:(?!\bfrom\b|\bselect\b)[^;])*?"
-    if re.search(rf"select\s+(?:distinct\s+)?\*{gap}\bfrom\s+{rel_}", sql, re.IGNORECASE):
-        return True
     if re.search(rf"star\s*\([^)]*ref\(\s*(?:['\"][^'\"]+['\"]\s*,\s*)?['\"](?:{names})['\"]", sql, re.IGNORECASE):
         return True
-    if re.search(rf"{rel_}\s*\.\s*\*", sql, re.IGNORECASE):
-        return True
-    for m in re.finditer(rf"{rel_}\s+(?:as\s+)?(\w+)", sql, re.IGNORECASE):
-        if re.search(rf"\b{re.escape(m.group(1))}\.\*", sql):
+    rel_ = rf"(?<![\w\"])(?:{ref_}|(?:\"?\w+\"?\.)*\"?(?:{names})\"?(?![\w\"]))"
+    text = _STRIP.sub(lambda m: " " if m.group(0)[0] in "-/" else "''", re.sub(rel_, f" {_PARENT} ", sql, flags=re.IGNORECASE))
+    toks = [t.lower() if t[0] != '"' else t for t in re.findall(r'"[^"]*"|\w+|\S', text)]
+    return any(_select_reads_parent(toks, i) for i, t in enumerate(toks) if t == "select")
+
+
+def _select_reads_parent(toks: list[str], i: int) -> bool:
+    items: list[list[str]] = [[]]
+    depth, j, from_at = 0, i + 1, None
+    while j < len(toks):
+        t = toks[j]
+        if t == "(":
+            depth += 1
+        elif t == ")":
+            depth -= 1
+            if depth < 0:
+                return False
+        elif t == ";" and depth == 0:
+            return False
+        elif depth == 0 and t == "from" and toks[j - 1] != "distinct":
+            from_at = j
+            break
+        elif depth == 0 and t == ",":
+            items.append([])
+            j += 1
+            continue
+        items[-1].append(t)
+        j += 1
+    if from_at is None:
+        return False
+    sources: list[str] = []
+    depth = 0
+    for t in toks[from_at + 1:]:
+        if t == "(":
+            depth += 1
+        elif t == ")":
+            depth -= 1
+            if depth < 0:
+                break
+        elif t == ";" and depth == 0 or depth == 0 and t in _FROM_END:
+            break
+        elif depth == 0:
+            sources.append(t)
+    names = {_PARENT}
+    for k, t in enumerate(sources):
+        if t == _PARENT and k + 1 < len(sources):
+            nxt = sources[k + 1]
+            if nxt == "as" and k + 2 < len(sources):
+                nxt = sources[k + 2]
+            if nxt not in _NOT_ALIAS and (nxt[0] == '"' or nxt.isidentifier()) and nxt != "as":
+                names.add(nxt.strip('"'))
+    in_from = _PARENT in sources
+    first = items[0]
+    if first[:1] in (["distinct"], ["all"]):
+        items[0] = first[1:]
+    for item in items:
+        if item[:1] == ["*"] and (len(item) == 1 or item[1] in ("exclude", "replace", "except")) and in_from:
+            return True
+        if len(item) >= 3 and item[-2:] == [".", "*"] and item[-3].strip('"') in names:
             return True
     return False
 
