@@ -18,6 +18,7 @@ hash used for sampling differs per dialect.
 """
 from __future__ import annotations
 
+import functools
 import re
 from collections import deque
 from collections.abc import Callable
@@ -303,7 +304,7 @@ def _jsonable(v: Any) -> Any:
     return str(v)
 
 
-def diff_model(
+def _diff_model(
     run: Run,
     *,
     model: str,
@@ -324,7 +325,8 @@ def diff_model(
 
     ``where``: compare only the rows matching this filter, on both sides (e.g. one invoice:
     ``document_no = 'WF123'``). It is plain SQL on the model's own columns, unqualified; the
-    caller owns it (never user input). Row counts and sampling then follow the filtered rows.
+    caller owns it (never user input). Row counts and sampling then follow the filtered rows;
+    ``built`` (the build time) still describes the whole table, not the selection.
 
     ``ci_partial``: the CI build holds only part of the data (e.g. ``dbt --sample``), so a
     key that exists only in prod was most likely not built, not removed. Those keys are
@@ -477,7 +479,26 @@ def diff_model(
     except Exception as exc:  # noqa: BLE001 — one bad model must not sink the page
         out["status"] = "error"
         out["error"] = str(exc)
+        for side, relation in (("prod", prod), ("ci", ci)):
+            if where and relation is not None:
+                try:
+                    _count(run, relation, where)
+                except Exception as exc_side:  # noqa: BLE001 — name the side the filter fails on
+                    out["error"] = (f"where filter fails on {side} (a column it uses may be missing there): "
+                                    f"{exc_side}")
+                    break
         return out
+
+
+@functools.wraps(_diff_model)
+def diff_model(run: Run, **kwargs: Any) -> dict[str, Any]:
+    kwargs["where"] = (kwargs.get("where") or "").strip() or None  # empty or blank = no filter
+    out = _diff_model(run, **kwargs)
+    if kwargs["where"] and out["status"] != "error" and out["rows_prod"] == out["rows_ci"] == 0:
+        out["status"] = "error"
+        out["identical_by_hash"] = False
+        out["error"] = "where filter matched no rows on either side; nothing was compared"
+    return out
 
 
 def _counts_only(out: dict[str, Any], ci_partial: bool) -> dict[str, Any]:
@@ -1017,6 +1038,7 @@ def build_datadiff_payload(
                 "status": "error", "rows_prod": None, "rows_ci": None, "rows_same": 0,
                 "rows_changed": 0, "rows_added": 0, "rows_removed": 0, "rows_prod_only": 0, "columns": [], "rows": [],
                 "sampled": None, "dup_keys": None, "identical_by_hash": False, "error": str(exc),
+                "where": None,
             }
         res = diff_model(run, model=m, prod=prod, ci=ci, primary_key=key_for(m),
                          dialect=dialect, row_limit=row_limit, max_rows=max_rows,

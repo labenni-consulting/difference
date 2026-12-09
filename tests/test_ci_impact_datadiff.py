@@ -1152,3 +1152,43 @@ def test_where_on_new_model(con):
     r = D.diff_model(runner(con), model="dim_item", prod=None, ci=("ci", "dim_item"),
                      primary_key="item_no", dialect="duckdb", where="item_no > 2")
     assert r["rows_ci"] == 2 and {x["key"] for x in r["rows"]} == {"3", "5"}
+
+
+def test_where_with_real_sampling_is_consistent(con):
+    kw = {"model": "dim_item", "prod": ("prod", "dim_item"), "ci": ("ci", "dim_item"),
+          "primary_key": "item_no", "dialect": "duckdb", "where": "item_no <= 4", "max_rows": 0}
+    r = D.diff_model(runner(con), sample_mod=2, **kw)
+    assert r["sampled"] == {"keep_one_in": 2}
+    assert (r["rows_prod"], r["rows_ci"]) == (4, 3)
+    assert r["rows_same"] + r["rows_changed"] + r["rows_added"] + r["rows_removed"] <= 4
+
+
+def test_blank_where_means_no_filter(con):
+    for w in ("", "   "):
+        r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"), ci=("ci", "dim_item"),
+                         primary_key="item_no", dialect="duckdb", where=w)
+        assert r["where"] is None and (r["rows_prod"], r["rows_ci"]) == (4, 4)
+
+
+def test_where_matching_nothing_is_an_error_not_identical(con):
+    r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"), ci=("ci", "dim_item"),
+                     primary_key="item_no", dialect="duckdb", where="item_no > 99")
+    assert r["status"] == "error" and r["identical_by_hash"] is False
+    assert "matched no rows" in r["error"]
+
+
+def test_where_on_column_missing_in_prod_names_the_side(con):
+    con.execute("alter table ci.dim_item add column extra int default 1")
+    r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"), ci=("ci", "dim_item"),
+                     primary_key="item_no", dialect="duckdb", where="extra = 1")
+    assert r["status"] == "error"
+    assert r["error"].startswith("where filter fails on prod")
+    assert r["rows_ci"] == 4 and r["rows_prod"] is None
+
+
+def test_unlocatable_model_result_has_where_key():
+    def boom(m):
+        raise KeyError(m)
+    r = D.build_datadiff_payload(lambda sql: [], models={"x"}, edges=[], modified={"x"},
+                                 relation_for=boom, key_for=lambda m: "id", dialect="duckdb")["models"][0]
+    assert r["status"] == "error" and r["where"] is None
