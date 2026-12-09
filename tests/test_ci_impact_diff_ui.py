@@ -402,6 +402,25 @@ def test_declared_key_that_became_unusable_gets_its_own_warning(base_url):
     assert "item_no" in text and "missing from the CI build" in text
 
 
+def test_row_matched_kpi_counts_larger_side_not_the_sum(base_url):
+    payload = _fct_sales_line_page(
+        base_url, status="changed", matched_by="row", key=None, error=None, rows_prod=1000, rows_ci=1000,
+        rows_same=0, rows_changed=0, rows_added=1000, rows_removed=1000)
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page(viewport={"width": 1280, "height": 900})
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            pg.goto(f"{url}/ci/diff?pr=demo#fct_sales_line")
+            pg.wait_for_selector("[data-testid=diff-detail]")
+            kpi = pg.locator(".kpi", has_text="rows changed").inner_text()
+            b.close()
+    finally:
+        srv.shutdown()
+    assert "1,000" in kpi and "100.0%" in kpi and "2,000" not in kpi and "200.0%" not in kpi
+
+
 def test_code_behind_the_diff_for_an_edited_model(page):
     code = page.locator("[data-testid=diff-code]")
     assert "models/marts/core/dim_item.sql" in code.inner_text()

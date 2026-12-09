@@ -10,7 +10,9 @@
       // Sampled models count 1 in N keys: scale to an estimate and mark it, so a sample count is never read as the total.
       const k = m => (m.sampled && m.sampled.keep_one_in) || 1;
       const est = (m, n) => n === null || n === undefined ? '—' : (k(m) > 1 ? '≈' : '') + fmt(n * k(m));
-      const impact = m => ((m.rows_changed || 0) + (m.rows_added || 0) + (m.rows_removed || 0)) * k(m);
+      // Row-matched models count a changed row as one removed plus one added, so the larger side is the row count.
+      const diffRows = m => m.matched_by === 'row' ? Math.max(m.rows_added || 0, m.rows_removed || 0) : (m.rows_changed || 0) + (m.rows_added || 0) + (m.rows_removed || 0);
+      const impact = m => diffRows(m) * k(m);
       const state = { trans: null, model: null, kinds: new Set(['changed', 'added', 'removed']), column: null, q: '', cols: 'modified', fullCode: false };
 
       if (!dd.enabled) {
@@ -277,7 +279,7 @@
         const deltaSub = m.rows_added || m.rows_removed
           ? '<div class="muted">' + (m.rows_added ? '<span class="c-add">+' + est(m, m.rows_added) + '</span> ' : '') + (m.rows_removed ? '<span class="c-rem">−' + est(m, m.rows_removed) + '</span>' : '') + '</div>' : '';
         return '<div class="kpi-row"><div class="kpi"><div class="lbl">rows prod → build</div><div class="val sm">' + fmt(m.rows_prod) + ' → ' + fmt(m.rows_ci) + '</div></div>' +
-          '<div class="kpi"><div class="lbl">rows changed</div><div class="val ' + (impact(m) ? 'c-chg' : '') + '">' + est(m, (m.rows_changed || 0) + (m.rows_added || 0) + (m.rows_removed || 0)) + share + '</div>' + deltaSub + '</div>' +
+          '<div class="kpi"><div class="lbl">rows changed</div><div class="val ' + (impact(m) ? 'c-chg' : '') + '">' + est(m, diffRows(m)) + share + '</div>' + deltaSub + '</div>' +
           '<div class="kpi"><div class="lbl">columns</div><div class="val"><span class="cc-add">+' + cc('added') + '</span> <span class="cc-rem">−' + cc('removed') + '</span> <span class="cc-chg">~' + cc('changed') + '</span></div></div>' +
           '<div class="kpi"><div class="lbl">' + (m.matched_by === 'row' ? 'compared as whole rows' : 'unchanged') + '</div><div class="val">' + cc('same') + ' <span class="muted sm">columns</span></div></div></div>' +
           bar(m, false) + '<p class="ddlegend ddnums">' + est(m, m.rows_same) + ' same' +

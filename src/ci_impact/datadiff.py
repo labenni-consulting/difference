@@ -370,7 +370,7 @@ def diff_model(
 
         keys = split_key(primary_key)
         if not keys or any(k not in shared for k in keys):
-            out["columns"] = _schema_only_columns(ci_cols, prod_cols, ignored)
+            out["columns"] = _schema_only_columns(ci_cols, prod_cols, ignored, round_decimals)
             if keys:
                 out["declared_key"] = primary_key
             if not shared:
@@ -514,6 +514,7 @@ def _type_changed(shared: Cmp, col: str) -> bool:
 
 def _schema_only_columns(
     ci_cols: dict[str, str], prod_cols: dict[str, str], ignored: dict[str, str] | None = None,
+    round_decimals: int | None = None,
 ) -> list[dict[str, Any]]:
     ign = ignored or {}
     res: list[dict[str, Any]] = []
@@ -524,7 +525,9 @@ def _schema_only_columns(
             continue
         if c not in prod_cols:
             st = "added"
-        elif prod_cols[c] == t or (_is_fractional(prod_cols[c]) and _is_fractional(t)):
+        elif prod_cols[c] == t or (
+            round_decimals is not None and _is_fractional(prod_cols[c]) and _is_fractional(t)
+        ):
             st = "same"
         else:
             st = "changed"

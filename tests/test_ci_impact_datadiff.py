@@ -947,9 +947,20 @@ def test_double_versus_decimal_with_equal_values_is_no_change(con):
     assert r["status"] == "identical" and c["status"] == "same" and c["type_changed"]
 
 
-def test_double_versus_decimal_without_key_is_no_schema_change():
-    cols = D._schema_only_columns({"amt": "DECIMAL(18,2)"}, {"amt": "DOUBLE"})
-    assert cols[0]["status"] == "same"
+def test_double_versus_decimal_without_key_is_changed_without_rounding_same_with():
+    ci, prod = {"amt": "DECIMAL(18,2)"}, {"amt": "DOUBLE"}
+    assert D._schema_only_columns(ci, prod)[0]["status"] == "changed"
+    assert D._schema_only_columns(ci, prod, None, 4)[0]["status"] == "same"
+
+
+def test_row_matched_double_versus_decimal_without_rounding_makes_model_changed(con):
+    con.execute("create table prod.num as select 1 as id, cast(12.5 as double) as amt")
+    con.execute("create table ci.num as select 1 as id, cast(12.5 as decimal(18,2)) as amt")
+    kw = dict(model="num", prod=("prod", "num"), ci=("ci", "num"), primary_key=None, dialect="duckdb")
+    r = D.diff_model(runner(con), **kw)
+    assert r["matched_by"] == "row" and {c["name"]: c for c in r["columns"]}["amt"]["status"] == "changed" and r["status"] == "changed"
+    r = D.diff_model(runner(con), round_decimals=4, **kw)
+    assert {c["name"]: c for c in r["columns"]}["amt"]["status"] == "same" and r["status"] == "identical"
 
 
 def _added_column_parent(m):
@@ -1071,7 +1082,7 @@ def test_double_versus_decimal_without_round_decimals_is_a_type_change(con):
 
 
 def test_fractional_type_change_without_key_is_flagged_but_not_a_schema_change():
-    cols = D._schema_only_columns({"amt": "DECIMAL(18,0)", "id": "INT"}, {"amt": "DECIMAL(18,2)", "id": "INT"})
+    cols = D._schema_only_columns({"amt": "DECIMAL(18,0)", "id": "INT"}, {"amt": "DECIMAL(18,2)", "id": "INT"}, None, 4)
     amt, ident = cols
     assert amt["status"] == "same" and amt["type_changed"] is True and "type_changed" not in ident
 
