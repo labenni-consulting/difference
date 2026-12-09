@@ -18,6 +18,7 @@ hash used for sampling differs per dialect.
 """
 from __future__ import annotations
 
+import functools
 import re
 from collections import deque
 from collections.abc import Callable
@@ -91,8 +92,30 @@ def _columns(run: Run, schema_table: tuple[str, ...]) -> dict[str, str]:
     return {r["column_name"]: str(r["data_type"]) for r in rows}
 
 
-def _count(run: Run, schema_table: tuple[str, ...]) -> int:
-    return int(run(f"select count(*) as n from {rel(schema_table)}")[0]["n"])
+def _from(schema_table: tuple[str, ...], where: str | None = None) -> str:
+    """The relation, or only its rows matching ``where`` (a filter on its own columns, unqualified)."""
+    return f"(select * from {rel(schema_table)} w where ({where}))" if where else rel(schema_table)
+
+
+def _count(run: Run, schema_table: tuple[str, ...], where: str | None = None) -> int:
+    return _count_src(run, _from(schema_table, where))
+
+
+def _count_src(run: Run, src: str) -> int:
+    return int(run(f"select count(*) as n from {src} n")[0]["n"])
+
+
+def _by_key(side: tuple[str, ...], other: tuple[str, ...], keys: list[str], where: str) -> str:
+    """Rows of ``side`` whose key matches ``where`` on either side: the row itself, or the same key on ``other``.
+
+    So a row whose filtered column changes stays one changed row instead of a removed plus an added one.
+    Two disjoint branches (not one ``or``) so Postgres plans the second as a semi-join whatever ``work_mem`` is;
+    ``is not true`` also covers a NULL filter value, so no row lands in both branches."""
+    wk = ", ".join(f"w.{q(k)}" for k in keys)
+    ok = ", ".join(f"o.{q(k)}" for k in keys)
+    return (f"(select * from {rel(side)} w where ({where}) "
+            f"union all select * from {rel(side)} w where ({where}) is not true "
+            f"and ({wk}) in (select {ok} from {rel(other)} o where ({where})))")
 
 
 def _key_hash(keys: list[str], alias: str, dialect: str) -> str:
@@ -100,16 +123,11 @@ def _key_hash(keys: list[str], alias: str, dialect: str) -> str:
     return f"abs(hashtext({expr}))" if dialect == "postgres" else f"hash({expr})"
 
 
-def _source(
-    schema_table: tuple[str, str],
-    keys: list[str],
-    sample_mod: int | None,
-    dialect: str,
-) -> str:
+def _source(base: str, keys: list[str], sample_mod: int | None, dialect: str) -> str:
     if not sample_mod:
-        return rel(schema_table)
+        return base
     return (
-        f"(select * from {rel(schema_table)} t "
+        f"(select * from {base} t "
         f"where {_key_hash(keys, 't', dialect)} % {int(sample_mod)} = 0)"
     )
 
@@ -297,7 +315,7 @@ def _jsonable(v: Any) -> Any:
     return str(v)
 
 
-def diff_model(
+def _diff_model(
     run: Run,
     *,
     model: str,
@@ -312,8 +330,16 @@ def diff_model(
     key_source: str | None = None,
     exclude_columns: dict[str, str] | None = None,
     ci_partial: bool = False,
+    where: str | None = None,
 ) -> dict[str, Any]:
     """Diff one model. Never raises: failures come back as ``status: error``.
+
+    ``where``: compare only the rows matching this filter (e.g. one invoice:
+    ``document_no = 'WF123'``). It is plain SQL on the model's own columns, unqualified; the
+    caller owns it (never user input). With a key, a row is selected when it matches on prod or
+    on CI, and both sides are cut to those keys, so a row whose filtered column changes counts as
+    changed; without a key each side is filtered on its own. Row counts and sampling follow the
+    selection; ``built`` (the build time) still describes the whole table, not the selection.
 
     ``ci_partial``: the CI build holds only part of the data (e.g. ``dbt --sample``), so a
     key that exists only in prod was most likely not built, not removed. Those keys are
@@ -340,10 +366,11 @@ def diff_model(
         "identical_by_hash": False,
         "built": None,
         "error": None,
+        "where": where,
     }
     try:
         ci_cols = _columns(run, ci)
-        out["rows_ci"] = _count(run, ci)
+        out["rows_ci"] = _count(run, ci, where)
         if prod is None:
             out["status"] = "new"
             out["rows_added"] = out["rows_ci"]
@@ -353,10 +380,10 @@ def diff_model(
                 for c, t in ci_cols.items()
             ]
             if row_limit > 0:
-                out["rows"] = _new_samples(run, ci, split_key(primary_key), list(ci_cols), row_limit)
+                out["rows"] = _new_samples(run, _from(ci, where), split_key(primary_key), list(ci_cols), row_limit)
             return out
         prod_cols = _columns(run, prod)
-        out["rows_prod"] = _count(run, prod)
+        out["rows_prod"] = _count(run, prod, where)
         ignored = {c: why for c, why in (exclude_columns or {}).items() if c in ci_cols and c in prod_cols}
         shared = Cmp(
             {c: prod_cols[c] == ci_cols[c] for c in ci_cols if c in prod_cols and c not in ignored},
@@ -375,13 +402,17 @@ def diff_model(
                 out["declared_key"] = primary_key
             if not shared:
                 return _counts_only(out, ci_partial)
-            return _diff_by_row(run, out, prod, ci, shared, ignored, dialect, max_rows, sample_mod, ci_partial)
+            return _diff_by_row(run, out, prod, ci, shared, ignored, dialect, max_rows, sample_mod, ci_partial, where)
 
+        prod_base, ci_base = rel(prod), rel(ci)
+        if where:
+            prod_base, ci_base = _by_key(prod, ci, keys, where), _by_key(ci, prod, keys, where)
+            out["rows_prod"], out["rows_ci"] = _count_src(run, prod_base), _count_src(run, ci_base)
         mod = sample_mod if max(out["rows_prod"], out["rows_ci"]) > max_rows else None
         if mod:
             out["sampled"] = {"keep_one_in": mod}
-        prod_src = _source(prod, keys, mod, dialect)
-        ci_src = _source(ci, keys, mod, dialect)
+        prod_src = _source(prod_base, keys, mod, dialect)
+        ci_src = _source(ci_base, keys, mod, dialect)
 
         if not added_cols and not removed_cols and all(shared.values()) and len(shared) + len(ignored) == len(ci_cols):
             # Cheap check first: identical schema and an equal row-hash sum → identical, skip the join.
@@ -465,7 +496,30 @@ def diff_model(
     except Exception as exc:  # noqa: BLE001 — one bad model must not sink the page
         out["status"] = "error"
         out["error"] = str(exc)
+        for side, relation in (("prod", prod), ("ci", ci)):
+            if where and relation is not None:
+                try:
+                    _count(run, relation)
+                except Exception:  # noqa: BLE001 — the table itself fails, not the filter: keep the real error
+                    break
+                try:
+                    _count(run, relation, where)
+                except Exception as exc_side:  # noqa: BLE001 — name the side the filter fails on
+                    out["error"] = (f"where filter fails on {side} (a column it uses may be missing there): "
+                                    f"{exc_side}")
+                    break
         return out
+
+
+@functools.wraps(_diff_model)
+def diff_model(run: Run, **kwargs: Any) -> dict[str, Any]:
+    kwargs["where"] = (kwargs.get("where") or "").strip() or None  # empty or blank = no filter
+    out = _diff_model(run, **kwargs)
+    if kwargs["where"] and out["status"] != "error" and not out["rows_prod"] and out["rows_ci"] == 0:
+        out["status"] = "error"
+        out["identical_by_hash"] = False
+        out["error"] = "where filter matched no rows on either side; nothing was compared"
+    return out
 
 
 def _counts_only(out: dict[str, Any], ci_partial: bool) -> dict[str, Any]:
@@ -483,13 +537,14 @@ def _counts_only(out: dict[str, Any], ci_partial: bool) -> dict[str, Any]:
 def _diff_by_row(
     run: Run, out: dict[str, Any], prod: tuple[str, str], ci: tuple[str, str], shared: Cmp,
     ignored: dict[str, str], dialect: str, max_rows: int, sample_mod: int, ci_partial: bool,
+    where: str | None = None,
 ) -> dict[str, Any]:
     """No key: match rows on all their shared values. A row with one changed value counts as
     one CI-only row plus one prod-only row."""
     mod = sample_mod if max(out["rows_prod"], out["rows_ci"]) > max_rows else None
     if mod:
         out["sampled"] = {"keep_one_in": mod}
-    r = run(build_row_multiset_sql(rel(prod), rel(ci), shared, dialect, mod))[0]
+    r = run(build_row_multiset_sql(_from(prod, where), _from(ci, where), shared, dialect, mod))[0]
     out["matched_by"], out["key"], out["error"] = "row", None, None
     same, ci_only, prod_only = (int(r[k] or 0) for k in ("same", "ci_only", "prod_only"))
     out["rows_same"], out["rows_added"], out["rows_changed"] = same, ci_only, 0
@@ -615,7 +670,7 @@ def _built_at(run: Run, prod: tuple[str, str], ci: tuple[str, str], ignored: dic
 
 
 def _new_samples(
-    run: Run, ci_src: tuple[str, str], keys: list[str], cols: list[str], limit: int,
+    run: Run, ci_src: str, keys: list[str], cols: list[str], limit: int,
 ) -> list[dict[str, Any]]:
     has_keys = bool(keys) and all(k in cols for k in keys)
     if has_keys:
@@ -625,11 +680,11 @@ def _new_samples(
             + [f"{q(c)} as c_{i}" for i, c in enumerate(non_key)]
         )
         order = ", ".join(q(k) for k in keys)
-        sql = f"select {sel} from {rel(ci_src)} order by {order} limit {int(limit)}"
+        sql = f"select {sel} from {ci_src} s order by {order} limit {int(limit)}"
     else:
         non_key = cols[:MAX_CELL_COLUMNS]
         sel = ", ".join(f"{q(c)} as c_{i}" for i, c in enumerate(non_key))
-        sql = f"select {sel} from {rel(ci_src)} limit {int(limit)}"
+        sql = f"select {sel} from {ci_src} s limit {int(limit)}"
     out: list[dict[str, Any]] = []
     for idx, rec in enumerate(run(sql)):
         key = (
@@ -1004,6 +1059,7 @@ def build_datadiff_payload(
                 "status": "error", "rows_prod": None, "rows_ci": None, "rows_same": 0,
                 "rows_changed": 0, "rows_added": 0, "rows_removed": 0, "rows_prod_only": 0, "columns": [], "rows": [],
                 "sampled": None, "dup_keys": None, "identical_by_hash": False, "error": str(exc),
+                "where": None,
             }
         res = diff_model(run, model=m, prod=prod, ci=ci, primary_key=key_for(m),
                          dialect=dialect, row_limit=row_limit, max_rows=max_rows,

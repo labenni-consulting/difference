@@ -1126,3 +1126,136 @@ def test_partial_values_warning_only_when_partial_and_rows_changed(partial):
     assert "partial_values_warning" not in build(False)
     partial.execute("update ci.fct set amt = 20 where id = 2")
     assert "partial_values_warning" not in build(True)
+
+
+def test_where_limits_both_sides(con):
+    """Only the filtered rows are compared: the red items (1, 4, 5) leave out the colour change of item 2."""
+    r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"), ci=("ci", "dim_item"),
+                     primary_key="item_no", dialect="duckdb", where="color = 'red'")
+    assert r["where"] == "color = 'red'"
+    assert (r["rows_prod"], r["rows_ci"]) == (2, 2)
+    assert (r["rows_same"], r["rows_changed"], r["rows_added"], r["rows_removed"]) == (1, 0, 1, 1)
+    assert {(x["kind"], x["key"]) for x in r["rows"]} == {("added", "5"), ("removed", "4")}
+
+
+def test_where_with_sampling_and_without_key(con):
+    r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"), ci=("ci", "dim_item"),
+                     primary_key="item_no", dialect="duckdb", where="item_no <= 3", max_rows=0, sample_mod=1)
+    assert r["sampled"] == {"keep_one_in": 1}
+    assert (r["rows_same"], r["rows_changed"], r["rows_added"], r["rows_removed"]) == (2, 1, 0, 0)
+    nk = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"), ci=("ci", "dim_item"),
+                      primary_key=None, dialect="duckdb", where="item_no <= 3")
+    assert (nk["rows_same"], nk["rows_added"], nk["rows_removed"]) == (2, 1, 1)
+
+
+def test_where_on_new_model(con):
+    r = D.diff_model(runner(con), model="dim_item", prod=None, ci=("ci", "dim_item"),
+                     primary_key="item_no", dialect="duckdb", where="item_no > 2")
+    assert r["rows_ci"] == 2 and {x["key"] for x in r["rows"]} == {"3", "5"}
+
+
+def test_where_with_real_sampling_is_consistent(con):
+    kw = {"model": "dim_item", "prod": ("prod", "dim_item"), "ci": ("ci", "dim_item"),
+          "primary_key": "item_no", "dialect": "duckdb", "where": "item_no <= 4", "max_rows": 0}
+    r = D.diff_model(runner(con), sample_mod=2, **kw)
+    assert r["sampled"] == {"keep_one_in": 2}
+    assert (r["rows_prod"], r["rows_ci"]) == (4, 3)
+    assert r["rows_same"] + r["rows_changed"] + r["rows_added"] + r["rows_removed"] <= 4
+
+
+def test_blank_where_means_no_filter(con):
+    for w in ("", "   "):
+        r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"), ci=("ci", "dim_item"),
+                         primary_key="item_no", dialect="duckdb", where=w)
+        assert r["where"] is None and (r["rows_prod"], r["rows_ci"]) == (4, 4)
+
+
+def test_where_matching_nothing_is_an_error_not_identical(con):
+    r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"), ci=("ci", "dim_item"),
+                     primary_key="item_no", dialect="duckdb", where="item_no > 99")
+    assert r["status"] == "error" and r["identical_by_hash"] is False
+    assert "matched no rows" in r["error"]
+
+
+def test_where_on_column_missing_in_prod_names_the_side(con):
+    con.execute("alter table ci.dim_item add column extra int default 1")
+    r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"), ci=("ci", "dim_item"),
+                     primary_key="item_no", dialect="duckdb", where="extra = 1")
+    assert r["status"] == "error"
+    assert r["error"].startswith("where filter fails on prod")
+    assert r["rows_ci"] == 4 and r["rows_prod"] is None
+
+
+def test_unlocatable_model_result_has_where_key():
+    def boom(m):
+        raise KeyError(m)
+    r = D.build_datadiff_payload(lambda sql: [], models={"x"}, edges=[], modified={"x"},
+                                 relation_for=boom, key_for=lambda m: "id", dialect="duckdb")["models"][0]
+    assert r["status"] == "error" and r["where"] is None
+
+
+def _flip_con():
+    c = duckdb.connect(":memory:")
+    c.execute("create schema prod; create schema ci")
+    c.execute("create table prod.t as select * from (values (41,false,'a'),(42,true,'b'),(43,false,'c')) "
+              "t(id,is_voucher,note)")
+    # 42 flips true -> false; 43 flips false -> true (matches only in CI)
+    c.execute("create table ci.t as select * from (values (41,false,'a'),(42,false,'b'),(43,true,'c')) "
+              "t(id,is_voucher,note)")
+    return c
+
+
+def test_where_row_whose_filtered_column_flips_is_changed_not_removed_or_added():
+    c = _flip_con()
+    r = D.diff_model(runner(c), model="t", prod=("prod", "t"), ci=("ci", "t"), primary_key="id",
+                     dialect="duckdb", where="is_voucher")
+    assert (r["rows_prod"], r["rows_ci"]) == (2, 2)
+    assert (r["rows_changed"], r["rows_removed"], r["rows_added"], r["rows_same"]) == (2, 0, 0, 0)
+    assert r["status"] == "changed"
+    only_ci = D.diff_model(runner(c), model="t", prod=("prod", "t"), ci=("ci", "t"), primary_key="id",
+                           dialect="duckdb", where="id = 43 and is_voucher")
+    assert (only_ci["rows_changed"], only_ci["rows_added"], only_ci["rows_removed"]) == (1, 0, 0)
+    c.close()
+
+
+def test_where_by_key_with_composite_key_and_sampling():
+    c = _flip_con()
+    c.execute("create table prod.m as select id as a, note as b, is_voucher from prod.t")
+    c.execute("create table ci.m as select id as a, note as b, is_voucher from ci.t")
+    r = D.diff_model(runner(c), model="m", prod=("prod", "m"), ci=("ci", "m"), primary_key="a, b",
+                     dialect="duckdb", where="is_voucher", max_rows=0, sample_mod=1)
+    assert (r["rows_changed"], r["rows_removed"], r["rows_added"]) == (2, 0, 0)
+    c.close()
+
+
+def test_where_row_whose_filtered_column_becomes_null_is_changed_not_removed():
+    c = duckdb.connect(":memory:")
+    c.execute("create schema prod; create schema ci")
+    c.execute("create table prod.t as select * from (values (1,'red'),(2,'red'),(3,'blue')) t(id,color)")
+    c.execute("create table ci.t as select * from (values (1,'red'),(2,null),(3,'blue')) t(id,color)")
+    r = D.diff_model(runner(c), model="t", prod=("prod", "t"), ci=("ci", "t"), primary_key="id",
+                     dialect="duckdb", where="color = 'red'")
+    assert (r["rows_prod"], r["rows_ci"]) == (2, 2)
+    assert (r["rows_changed"], r["rows_removed"], r["rows_added"]) == (1, 0, 0)
+    c.close()
+
+
+def test_by_key_sql_is_a_union_of_two_branches_not_an_or_in_subselect():
+    sql = D._by_key(("ci", "t"), ("prod", "t"), ["a", "b"], "f = 1")
+    assert sql.count("union all") == 1 and "is not true" in sql
+    assert ") or (" not in sql
+    first, second = sql.split("union all")
+    assert " in (select" not in first and " in (select" in second
+
+
+def test_where_missing_table_keeps_the_real_error(con):
+    r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"), ci=("ci", "nope"),
+                     primary_key="item_no", dialect="duckdb", where="item_no > 0")
+    assert r["status"] == "error"
+    assert "where filter fails" not in r["error"] and "nope" in r["error"]
+
+
+def test_where_matching_nothing_on_new_model_is_an_error(con):
+    r = D.diff_model(runner(con), model="dim_item", prod=None, ci=("ci", "dim_item"),
+                     primary_key="item_no", dialect="duckdb", where="item_no > 99")
+    assert r["status"] == "error" and "matched no rows" in r["error"]
