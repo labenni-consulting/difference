@@ -1228,6 +1228,14 @@ def test_where_by_key_with_composite_key_and_sampling():
     c.close()
 
 
+def test_by_key_sql_is_a_union_of_two_branches_not_an_or_in_subselect():
+    sql = D._by_key(("ci", "t"), ("prod", "t"), ["a", "b"], "f = 1")
+    assert sql.count("union all") == 1 and "is not true" in sql
+    assert ") or (" not in sql
+    first, second = sql.split("union all")
+    assert " in (select" not in first and " in (select" in second
+
+
 def test_where_missing_table_keeps_the_real_error(con):
     r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"), ci=("ci", "nope"),
                      primary_key="item_no", dialect="duckdb", where="item_no > 0")

@@ -108,11 +108,14 @@ def _count_src(run: Run, src: str) -> int:
 def _by_key(side: tuple[str, ...], other: tuple[str, ...], keys: list[str], where: str) -> str:
     """Rows of ``side`` whose key matches ``where`` on either side: the row itself, or the same key on ``other``.
 
-    So a row whose filtered column changes stays one changed row instead of a removed plus an added one."""
+    So a row whose filtered column changes stays one changed row instead of a removed plus an added one.
+    Two disjoint branches (not one ``or``) so Postgres plans the second as a semi-join whatever ``work_mem`` is;
+    ``is not true`` also covers a NULL filter value, so no row lands in both branches."""
     wk = ", ".join(f"w.{q(k)}" for k in keys)
     ok = ", ".join(f"o.{q(k)}" for k in keys)
     return (f"(select * from {rel(side)} w where ({where}) "
-            f"or ({wk}) in (select {ok} from {rel(other)} o where ({where})))")
+            f"union all select * from {rel(side)} w where ({where}) is not true "
+            f"and ({wk}) in (select {ok} from {rel(other)} o where ({where})))")
 
 
 def _key_hash(keys: list[str], alias: str, dialect: str) -> str:
