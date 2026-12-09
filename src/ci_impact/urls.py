@@ -54,6 +54,8 @@ def ci_check_urls(
     An explicit ``base_override`` (--base-url) wins and keeps the old
     ``{base}/ci/overview`` shape. Otherwise the overview is the link the PR
     comment uses, and the other /ci routes are checked on that link's host.
+    ``ci_page_url_template`` is therefore expected to put ``/ci/overview`` at the
+    root of its host (``https://host/ci/overview?pr={pr}``), not under a path.
     """
     if base_override:
         base = base_override.rstrip("/")
