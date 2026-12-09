@@ -369,6 +369,39 @@ def test_model_matched_on_whole_rows_says_so(base_url):
         srv.shutdown()
 
 
+def _fct_sales_line_page(base_url, **changes):
+    payload = demo.build_demo_payload()
+    for x in payload["datadiff"]["models"]:
+        x["sampled"] = None
+    m = next(x for x in payload["datadiff"]["models"] if x["model"] == "fct_sales_line")
+    m.update({"rows": [], "rows_prod_only": 0, "sampled": None, **changes})
+    return payload
+
+
+def _warning_testids(payload):
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page(viewport={"width": 1280, "height": 900})
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            pg.goto(f"{url}/ci/diff?pr=demo#fct_sales_line")
+            pg.wait_for_selector("[data-testid=diff-detail]")
+            ids = {t: pg.locator(f"[data-testid={t}]").count() for t in ("diff-declared-key", "diff-rowmatch")}
+            text = pg.locator("[data-testid=diff-declared-key]").first.inner_text() if any(ids.values()) else ""
+            b.close()
+            return ids, text
+    finally:
+        srv.shutdown()
+
+
+def test_declared_key_that_became_unusable_gets_its_own_warning(base_url):
+    ids, text = _warning_testids(_fct_sales_line_page(
+        base_url, status="changed", matched_by="row", key=None, declared_key="item_no", error=None))
+    assert ids["diff-declared-key"] == 1 and ids["diff-rowmatch"] == 0
+    assert "item_no" in text and "missing from the CI build" in text
+
+
 def test_code_behind_the_diff_for_an_edited_model(page):
     code = page.locator("[data-testid=diff-code]")
     assert "models/marts/core/dim_item.sql" in code.inner_text()

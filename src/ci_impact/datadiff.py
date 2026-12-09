@@ -212,7 +212,12 @@ def _row_hash(cols: list[str], alias: str, dialect: str) -> str:
 
 def _row_hash_exprs(exprs: list[str], dialect: str) -> str:
     """Hash of one row built from SQL expressions; NULL hashes as a fixed marker."""
-    parts = ", ".join(f"coalesce(cast({e} as text), '\u2205')" for e in exprs)
+    # Length prefix per value keeps the encoding unambiguous: ('a|b','c') != ('a','b|c'), and a
+    # NULL (no prefix, just the marker) never equals the text of the marker.
+    parts = ", ".join(
+        f"coalesce(cast(length(cast({e} as text)) as text) || ':' || cast({e} as text), '\u2205')"
+        for e in exprs
+    )
     if dialect == "postgres":
         # VARIADIC ARRAY avoids PostgreSQL's 100-argument FUNC_MAX_ARGS limit on wide models.
         row = f"concat_ws('|', VARIADIC array[{parts}])"
@@ -366,8 +371,10 @@ def diff_model(
         keys = split_key(primary_key)
         if not keys or any(k not in shared for k in keys):
             out["columns"] = _schema_only_columns(ci_cols, prod_cols, ignored)
+            if keys:
+                out["declared_key"] = primary_key
             if not shared:
-                return _counts_only(out, added_cols, removed_cols, ci_partial)
+                return _counts_only(out, ci_partial)
             return _diff_by_row(run, out, prod, ci, shared, ignored, dialect, max_rows, sample_mod, ci_partial)
 
         mod = sample_mod if max(out["rows_prod"], out["rows_ci"]) > max_rows else None
@@ -461,7 +468,7 @@ def diff_model(
         return out
 
 
-def _counts_only(out: dict[str, Any], added_cols: list[str], removed_cols: list[str], ci_partial: bool) -> dict[str, Any]:
+def _counts_only(out: dict[str, Any], ci_partial: bool) -> dict[str, Any]:
     """No key and no shared column to match rows on: compare row counts and the column list only."""
     out["status"] = "no_key"
     out["error"] = ("No usable primary key (set meta.pr_impact_pk) — only row counts and "
@@ -479,11 +486,11 @@ def _diff_by_row(
 ) -> dict[str, Any]:
     """No key: match rows on all their shared values. A row with one changed value counts as
     one CI-only row plus one prod-only row."""
-    out["matched_by"], out["key"], out["error"] = "row", None, None
     mod = sample_mod if max(out["rows_prod"], out["rows_ci"]) > max_rows else None
     if mod:
         out["sampled"] = {"keep_one_in": mod}
     r = run(build_row_multiset_sql(rel(prod), rel(ci), shared, dialect, mod))[0]
+    out["matched_by"], out["key"], out["error"] = "row", None, None
     same, ci_only, prod_only = (int(r[k] or 0) for k in ("same", "ci_only", "prod_only"))
     out["rows_same"], out["rows_added"], out["rows_changed"] = same, ci_only, 0
     if ci_partial:
@@ -683,7 +690,8 @@ def walk(
         ps = sorted(set(parents[m]))
         changed_parents = [
             p for p in ps
-            if (results.get(p, {}).get("status") in changed_status or results.get(p, {}).get("dup_keys"))
+            if (results.get(p, {}).get("status") in changed_status or results.get(p, {}).get("dup_keys")
+                or _sampled_row_match(results.get(p, {})))
             and not _only_unread_new_columns(results[p], reads(m, p) if reads else None)
         ]
         if m not in modified and not changed_parents:
@@ -709,6 +717,11 @@ def walk(
         results[m] = res
     ordered = [results[m] for m in topo_order(models, edges) if m in results]
     return {"models": ordered, "skipped": skipped}
+
+
+def _sampled_row_match(res: dict[str, Any]) -> bool:
+    """Key-less parent compared on a hash sample: an unsampled change would read as identical."""
+    return res.get("matched_by") == "row" and bool(res.get("sampled"))
 
 
 def _only_unread_new_columns(parent: dict[str, Any], read: set[str] | None) -> bool:

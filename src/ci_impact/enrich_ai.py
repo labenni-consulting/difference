@@ -281,7 +281,7 @@ def distill_model_for_ai(
         "key": m.get("key"),
         # "row": no key, rows matched on all values — a row with one changed value counts
         # as one added and one removed, so +N/-N are not necessarily real inserts/deletes.
-        "matched_by": m.get("matched_by") or "key",
+        "matched_by": m.get("matched_by") or ("key" if m.get("key") else None),
         "built": m.get("built") or "unknown",
         "rows": {
             "prod": m.get("rows_prod"),

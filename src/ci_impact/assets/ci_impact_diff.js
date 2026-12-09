@@ -254,7 +254,8 @@
 
       function summaryWarningsHtml(m) {
         let w = '';
-        if (m.matched_by === 'row') w += '<p class="dd-warn" data-testid="diff-rowmatch">No key: rows are matched on all their values. A row with one changed value counts as one added and one removed. Declare a primary key, a <code>unique</code> test, or set <code>meta.pr_impact_pk</code> for a per-column diff.</p>';
+        if (m.matched_by === 'row' && m.declared_key) w += '<p class="dd-warn" data-testid="diff-declared-key">Declared key <code>' + esc(m.declared_key) + '</code> is missing from the CI build or is ignored — rows are matched on all their values instead. A row with one changed value counts as one added and one removed.</p>';
+        else if (m.matched_by === 'row') w += '<p class="dd-warn" data-testid="diff-rowmatch">No key: rows are matched on all their values. A row with one changed value counts as one added and one removed. Declare a primary key, a <code>unique</code> test, or set <code>meta.pr_impact_pk</code> for a per-column diff.</p>';
         else if (m.status === 'no_key') w += '<p class="dd-warn" data-testid="diff-nokey">No key to match rows on — only row counts and columns are compared. Declare a primary key, a <code>unique</code> test, or set <code>meta.pr_impact_pk</code>.</p>';
         else if (m.error) w += '<p class="dd-warn" data-testid="diff-error">' + esc(m.error) + '</p>';
         if (m.dup_keys) w += '<p class="dd-warn" data-testid="diff-dup">Key <code>' + esc(m.key) + '</code> is not unique (prod: ' + fmt(m.dup_keys.prod) + ' keys, CI: ' + fmt(m.dup_keys.ci) + ' keys occur more than once). Those keys are left out of this diff.</p>';

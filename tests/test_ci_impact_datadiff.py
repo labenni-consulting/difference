@@ -203,6 +203,55 @@ def test_walk_skips_the_child_of_a_key_less_parent_that_is_identical_by_row(noke
     assert block["skipped"] == [{"model": "child", "parents": ["nk"], "reason": "no parent changed"}]
 
 
+def _walk_two(parent_res, child_diffed):
+    def diff_one(m):
+        if m == "p":
+            return dict(parent_res, model="p")
+        child_diffed.append(m)
+        return {"model": m, "status": "identical"}
+    return D.walk({"p", "c"}, [{"from": "p", "to": "c"}], {"p"}, diff_one)
+
+
+def test_walk_diffs_the_child_of_a_sampled_key_less_parent_that_reads_identical():
+    diffed = []
+    out = _walk_two({"status": "identical", "matched_by": "row", "sampled": {"keep_one_in": 20}}, diffed)
+    assert diffed == ["c"] and out["skipped"] == []
+
+
+def test_walk_skips_the_child_of_a_sampled_keyed_parent_that_reads_identical():
+    diffed = []
+    out = _walk_two({"status": "identical", "matched_by": None, "key": "id", "sampled": {"keep_one_in": 20}}, diffed)
+    assert diffed == [] and [s["model"] for s in out["skipped"]] == ["c"]
+
+
+def test_no_key_hash_tells_apart_values_that_join_to_the_same_text(con):
+    con.execute("create table prod.cl as select * from (values ('a|b','c'),(NULL,'x')) t(p,q)")
+    con.execute("create table ci.cl as select * from (values ('a','b|c'),('\u2205','x')) t(p,q)")
+    r = D.diff_model(runner(con), model="cl", prod=("prod", "cl"), ci=("ci", "cl"),
+                     primary_key=None, dialect="duckdb")
+    assert r["status"] == "changed" and (r["rows_same"], r["rows_added"], r["rows_removed"]) == (0, 2, 2)
+
+
+def test_failing_row_query_leaves_no_row_match_and_keeps_the_error(con, monkeypatch):
+    con.execute("create table prod.fq as select 1 as a")
+    con.execute("create table ci.fq as select 1 as a")
+    monkeypatch.setattr(D, "build_row_multiset_sql", lambda *a, **k: "select boom from nowhere")
+    r = D.diff_model(runner(con), model="fq", prod=("prod", "fq"), ci=("ci", "fq"),
+                     primary_key=None, dialect="duckdb")
+    assert r["status"] == "error" and r["error"] and "matched_by" not in r
+
+
+def test_declared_key_missing_from_ci_is_kept_when_rows_are_matched_on_values(con):
+    con.execute("create table prod.dk as select * from (values (1,'a'),(2,'b')) t(item_no,v)")
+    con.execute("create table ci.dk as select * from (values (1,'a'),(2,'b')) t(item_number,v)")
+    r = D.diff_model(runner(con), model="dk", prod=("prod", "dk"), ci=("ci", "dk"),
+                     primary_key="item_no", dialect="duckdb")
+    assert r["matched_by"] == "row" and r["declared_key"] == "item_no" and r["key"] is None
+    k = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"), ci=("ci", "dim_item"),
+                     primary_key="item_no", dialect="duckdb")
+    assert "declared_key" not in k
+
+
 def test_error_is_reported_not_raised(con):
     r = D.diff_model(runner(con), model="nope", prod=("prod", "nope"), ci=("ci", "nope"),
                      primary_key="id", dialect="duckdb")
@@ -772,7 +821,7 @@ def test_build_time_is_none_without_a_build_column(con):
 def test_row_hash_postgres_avoids_100_arg_limit():
     expr = D._row_hash([f"c{i}" for i in range(120)], "t", "postgres")
     assert "concat_ws('|', VARIADIC array[" in expr
-    assert 'coalesce(cast(t."c119" as text),' in expr
+    assert 'cast(t."c119" as text)' in expr and "length(" in expr
 
 
 def test_enrich_datadiff_duckdb_with_prod_cache(tmp_path):
