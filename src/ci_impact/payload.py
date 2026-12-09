@@ -35,7 +35,7 @@ from .analysis import (
     current_branch, current_commit_sha, current_worktree,
 )
 from .urls import (
-    docglow_base_url, model_docglow_urls, lineage_subgraph_url,
+    ci_page_url, docglow_base_url, model_docglow_urls, lineage_subgraph_url,
 )
 
 CONFIG_PATH = Path(__file__).resolve().parent.parent / "pr_impact_config.yml"
@@ -484,7 +484,7 @@ def build_impact_payload(
         "row_stats": row_stats,
         "stats_error": stats_error,
         "docglow_base_url": base,
-        "ci_page_url": f"{base}/ci/overview?pr={pr_number}",
+        "ci_page_url": ci_page_url(cfg, pr_number, base),
         "lineage_subgraph_url": lineage_subgraph_url(cfg, current, dag_models, pr_number),
         "primary_lineage_url": primary_lineage_url,
         "pilot_tag": pilot_tag,

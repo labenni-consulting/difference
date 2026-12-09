@@ -25,6 +25,17 @@ def _build(current_manifest: Path | None = None):
     )
 
 
+def test_payload_ci_page_url_uses_template(monkeypatch):
+    from ci_impact import payload as payload_mod
+
+    cfg = {
+        **payload_mod.load_config(),
+        "ci_page_url_template": "https://x-impact{pr}.example/ci/overview?pr={pr}",
+    }
+    monkeypatch.setattr(payload_mod, "load_config", lambda: cfg)
+    assert _build()["ci_page_url"] == "https://x-impact999.example/ci/overview?pr=999"
+
+
 def test_payload_has_expected_keys():
     p = _build()
     assert p is not None
