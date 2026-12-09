@@ -434,8 +434,9 @@ def diff_model(
 def _type_changed(shared: Cmp, col: str) -> bool:
     """A real type change. Two fractional types (``double`` vs ``decimal(18,2)``) are compared
     on their rounded values, so a different spelling of "a number with decimals" is no change
-    of its own: when the values match, the column is the same."""
-    return not shared[col] and col not in shared.numeric
+    of its own: when the values match, the column is the same. Without rounding the values are
+    compared as text, so the type change counts."""
+    return not shared[col] and not (col in shared.numeric and shared.dec is not None)
 
 
 def _schema_only_columns(ci_cols: dict[str, str], prod_cols: dict[str, str]) -> list[dict[str, Any]]:
@@ -447,8 +448,11 @@ def _schema_only_columns(ci_cols: dict[str, str], prod_cols: dict[str, str]) -> 
             st = "same"
         else:
             st = "changed"
-        res.append({"name": c, "status": st, "changed_rows": None, "pct_same": None,
-                    "type_prod": prod_cols.get(c), "type_ci": t})
+        row = {"name": c, "status": st, "changed_rows": None, "pct_same": None,
+               "type_prod": prod_cols.get(c), "type_ci": t}
+        if st == "same" and prod_cols.get(c) != t and c in prod_cols:
+            row["type_changed"] = True  # shown only: no values are compared here
+        res.append(row)
     for c, t in prod_cols.items():
         if c not in ci_cols:
             res.append({"name": c, "status": "removed", "changed_rows": None,
@@ -640,16 +644,21 @@ def _only_unread_new_columns(parent: dict[str, Any], read: set[str] | None) -> b
     return bool(moved) and all(c["status"] == "added" and c["name"].lower() not in read for c in moved)
 
 
-def _star_from(sql: str, parent: str) -> bool:
-    """Does the SQL take ``*`` straight from ``parent`` (``select * from <parent>``,
-    ``<alias>.*`` on it, or ``dbt_utils.star(ref('<parent>'))``)? A ``*`` over a CTE is fine:
-    the CTE names its own columns. Works on raw (``ref('x')``) and compiled (``"db"."s"."x"``) SQL."""
-    name = re.escape(parent)
-    rel_ = (rf"(?:\{{\{{\s*ref\(\s*['\"]{name}['\"]\s*\)\s*\}}\}}"
-            rf"|(?:\"?\w+\"?\.)*\"?{name}\"?(?![\w\"]))")
-    if re.search(rf"select\s+\*\s+from\s+{rel_}", sql, re.IGNORECASE):
+def _star_from(sql: str, parent: str, relation_names: tuple[str, ...] = ()) -> bool:
+    """Does the SQL take ``*`` straight from ``parent``? Covers ``select [distinct] * [exclude/replace (...)]
+    [, x] from <parent>``, ``<parent>.*`` or ``<alias>.*`` on it, and ``dbt_utils.star(ref('<parent>'))``.
+    ``<parent>`` is the model name, its ``ref('x')`` / ``ref('pkg', 'x')`` call, or any name in
+    ``relation_names`` (the alias or identifier of its relation). A ``*`` over a CTE is fine:
+    the CTE names its own columns. Works on raw and compiled (``"db"."s"."x"``) SQL."""
+    names = "|".join(re.escape(n) for n in dict.fromkeys((parent, *relation_names)) if n)
+    ref_ = rf"\{{\{{\s*ref\(\s*(?:['\"][^'\"]+['\"]\s*,\s*)?['\"](?:{names})['\"]\s*\)\s*\}}\}}"
+    rel_ = rf"(?:{ref_}|(?:\"?\w+\"?\.)*\"?(?:{names})\"?(?![\w\"]))"
+    gap = r"(?:(?!\bfrom\b|\bselect\b)[^;])*?"
+    if re.search(rf"select\s+(?:distinct\s+)?\*{gap}\bfrom\s+{rel_}", sql, re.IGNORECASE):
         return True
-    if re.search(rf"star\s*\([^)]*ref\(\s*['\"]{name}['\"]", sql, re.IGNORECASE):
+    if re.search(rf"star\s*\([^)]*ref\(\s*(?:['\"][^'\"]+['\"]\s*,\s*)?['\"](?:{names})['\"]", sql, re.IGNORECASE):
+        return True
+    if re.search(rf"{rel_}\s*\.\s*\*", sql, re.IGNORECASE):
         return True
     for m in re.finditer(rf"{rel_}\s+(?:as\s+)?(\w+)", sql, re.IGNORECASE):
         if re.search(rf"\b{re.escape(m.group(1))}\.\*", sql):
@@ -657,25 +666,29 @@ def _star_from(sql: str, parent: str) -> bool:
     return False
 
 
-
 def column_reads(
     edges_by_model: dict[str, list[dict[str, Any]]],
-    sql_by_model: dict[str, str | None] | None = None,
+    sql_by_model: dict[str, str | list[str | None] | None] | None = None,
+    relation_names: dict[str, tuple[str, ...]] | None = None,
 ) -> Callable[[str, str], set[str] | None]:
     """``reads(child, parent)``: the parent columns the child may read, ``None`` when unknown.
 
     Column lineage only covers output columns, so every word of the child's SQL is added
     too (a column used in a ``where`` or ``join``); pass compiled SQL so macro bodies count.
+    A model may carry several texts (raw and compiled); the ``*`` check and the words use all of
+    them. ``relation_names`` maps a model to the alias/identifier its relation goes by.
     Without SQL, or with a ``*`` taken straight from the parent, the answer is ``None``: the
     child is treated as reading everything.
     """
     sqls = sql_by_model or {}
+    rels = relation_names or {}
 
     def reads(child: str, parent: str) -> set[str] | None:
-        sql = sqls.get(child)
-        if not sql or _star_from(sql, parent):
+        raw = sqls.get(child)
+        texts = [t for t in ([raw] if isinstance(raw, str) else raw or []) if t]
+        if not texts or any(_star_from(t, parent, rels.get(parent, ())) for t in texts):
             return None
-        words = {w.lower() for w in re.findall(r"\w+", sql)}
+        words = {w.lower() for t in texts for w in re.findall(r"\w+", t)}
         edges = edges_by_model.get(child) or []
         return words | {str(e.get("source_column")).lower() for e in edges
                         if str(e.get("source_table", "")).split(".")[-1] == parent and e.get("source_column")}
@@ -837,9 +850,12 @@ def build_datadiff_payload(
                           exclude_columns=exclude_for(m) if exclude_for else None,
                           ci_partial=ci_partial)
 
-    sql_by_model = {m: (info or {}).get("compiled_sql") or (info or {}).get("sql")
+    sql_by_model = {m: [(info or {}).get("compiled_sql"), (info or {}).get("sql")]
                     for m, info in (model_code or {}).items()}
-    block = walk(models, edges, modified, one, reads=column_reads(column_edges or {}, sql_by_model))
+    relation_names = {m: tuple(n for n in ((info or {}).get("alias"), (info or {}).get("identifier")) if n)
+                      for m, info in (model_code or {}).items()}
+    block = walk(models, edges, modified, one,
+                 reads=column_reads(column_edges or {}, sql_by_model, relation_names))
     annotate_column_causes(block, column_edges or {})
     annotate_code(block, column_edges or {}, model_code or {})
     block["enabled"] = True

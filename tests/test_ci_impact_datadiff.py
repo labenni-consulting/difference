@@ -822,6 +822,13 @@ def test_child_that_filters_on_the_new_column_is_diffed():
 @pytest.mark.parametrize("sql", [
     "select * from {{ ref('fct') }}",
     'select f.* from "db"."marts"."fct" as f',
+    "select *, current_timestamp as built_at from {{ ref('fct') }}",
+    "select distinct * from {{ ref('fct') }}",
+    "select * exclude (a) from {{ ref('fct') }}",
+    "select * replace (1 as a) from \"db\".\"m\".\"fct\"",
+    "select fct.* from fct",
+    'select "db"."m"."fct".* from "db"."m"."fct"',
+    "select * from {{ ref('pkg', 'fct') }}",
     "select {{ dbt_utils.star(from=ref('fct')) }} from {{ ref('fct') }}",
     None,  # no SQL: unknown, so diff it
 ])
@@ -851,3 +858,37 @@ def test_build_payload_marks_partial_and_sums_prod_only(partial):
         dialect="duckdb", ci_partial=True)
     assert block["ci_partial"] is True and block["summary"]["rows_prod_only"] == 3
     assert block["summary"]["rows_removed"] == 0
+
+
+@pytest.mark.parametrize("sql", [
+    "with final as (select id from {{ ref('fct') }}) select * from final",
+    "select id, (select max(x) from {{ ref('fct') }}) from other where 1 = 1",
+])
+def test_star_not_taken_from_the_parent_is_not_a_read(sql):
+    assert not D._star_from(sql, "fct")
+
+
+def test_star_from_parent_found_by_its_alias_in_compiled_sql():
+    out = D.walk({"fct", "agg"}, [{"from": "fct", "to": "agg"}], {"fct"}, _added_column_parent,
+                 reads=D.column_reads({}, {"agg": ['select * from "db"."s"."fct_sales"', "select id from {{ ref('fct') }}"]},
+                                      {"fct": ("fct_sales",)}))
+    assert "agg" in [m["model"] for m in out["models"]]
+
+
+def test_star_from_an_alias_is_missed_without_the_relation_name():
+    assert not D._star_from('select * from "db"."s"."fct_sales"', "fct")
+    assert D._star_from('select * from "db"."s"."fct_sales"', "fct", ("fct_sales",))
+
+
+def test_double_versus_decimal_without_round_decimals_is_a_type_change(con):
+    con.execute("create table prod.num as select 1 as id, cast(12.5 as double) as amt where false")
+    con.execute("create table ci.num as select 1 as id, cast(12.5 as decimal(18,2)) as amt where false")
+    r = D.diff_model(runner(con), model="num", prod=("prod", "num"), ci=("ci", "num"),
+                     primary_key="id", dialect="duckdb")
+    assert r["status"] == "changed" and r["rows_changed"] == 0
+
+
+def test_fractional_type_change_without_key_is_flagged_but_not_a_schema_change():
+    cols = D._schema_only_columns({"amt": "DECIMAL(18,0)", "id": "INT"}, {"amt": "DECIMAL(18,2)", "id": "INT"})
+    amt, ident = cols
+    assert amt["status"] == "same" and amt["type_changed"] is True and "type_changed" not in ident

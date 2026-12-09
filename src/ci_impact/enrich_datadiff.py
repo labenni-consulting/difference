@@ -97,6 +97,9 @@ def _run_datadiff(
                 "sql_diff": m.get("sql_diff"),
                 "sql": (_node_by_name(current, m["name"]) or {}).get("raw_code"),
                 "compiled_sql": (_node_by_name(current, m["name"]) or {}).get("compiled_code"),
+                "alias": (_node_by_name(current, m["name"]) or {}).get("alias"),
+                "identifier": ((_node_by_name(current, m["name"]) or {}).get("relation_name") or "")
+                .replace('"', "").split(".")[-1] or None,
             }
             for m in payload.get("models") or []
         },
