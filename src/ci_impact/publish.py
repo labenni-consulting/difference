@@ -14,12 +14,19 @@ def evaluations_root() -> Path:
     return Path(os.environ.get("FINDINGS_ROOT") or Path.home() / ".claude" / "evaluations")
 
 
+def differing_rows(m: dict) -> int:
+    """Rows that differ in one model. Row-matched models count a changed row as one removed plus one added, so the larger side is the row count."""
+    if m.get("matched_by") == "row":
+        return max(m.get("rows_added") or 0, m.get("rows_removed") or 0)
+    return (m.get("rows_changed") or 0) + (m.get("rows_added") or 0) + (m.get("rows_removed") or 0)
+
+
 def tldr(payload: dict) -> str:
     """One Dutch line: how many models changed in the data, how many rows, and what could not be compared."""
     models = (payload.get("datadiff") or {}).get("models") or []
     names = set(payload.get("modified") or []) | set(payload.get("impact_models") or []) | {m["model"] for m in models}
     changed = [m for m in models if m.get("status") not in ("identical", "error")]
-    rows = sum(((m.get("rows_changed") or 0) + (m.get("rows_added") or 0) + (m.get("rows_removed") or 0))
+    rows = sum(differing_rows(m)
                * ((m.get("sampled") or {}).get("keep_one_in") or 1) for m in models)
     not_built = [m["model"] for m in models if m.get("status") == "error"]
     level = (payload.get("risk") or {}).get("level", "low")

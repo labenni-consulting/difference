@@ -1172,3 +1172,25 @@ def test_pr_with_only_removals_does_not_claim_the_report_has_no_models():
 def test_demo_payload_carries_removals_next_to_the_test_diff():
     payload = demo.build_demo_payload()
     assert payload["removed_models"] and payload["removed_tests"] and payload["test_diffs"]["tests"]
+
+
+def test_overview_rows_differ_kpi_counts_larger_side_for_row_matched(base_url):
+    payload = _fct_sales_line_page(
+        base_url, status="changed", matched_by="row", key=None, error=None, rows_prod=1000, rows_ci=1000,
+        rows_same=0, rows_changed=0, rows_added=1000, rows_removed=1000)
+    for x in payload["datadiff"]["models"]:
+        if x["model"] != "fct_sales_line":
+            x.update(status="identical", rows_changed=0, rows_added=0, rows_removed=0)
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page(viewport={"width": 1280, "height": 900})
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            pg.goto(f"{url}/ci/overview?pr=demo")
+            pg.wait_for_selector("#overview-kpis .kpi")
+            kpi = pg.locator("#overview-kpis .kpi", has_text="rows differ").inner_text()
+            b.close()
+    finally:
+        srv.shutdown()
+    assert "1,000" in kpi and "2,000" not in kpi

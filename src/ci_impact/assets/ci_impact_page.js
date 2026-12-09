@@ -92,7 +92,8 @@
     const ddBy = Object.fromEntries((ddData.models || []).map(m => [m.model, m]));
     const ddSkipBy = Object.fromEntries((ddData.skipped || []).map(x => [x.model, x]));
     const sampleK = m => (m && m.sampled && m.sampled.keep_one_in) || 1;
-    const ddRows = m => ((m.rows_changed || 0) + (m.rows_added || 0) + (m.rows_removed || 0)) * sampleK(m);
+    // Row-matched models count a changed row as one removed plus one added, so the larger side is the row count.
+    const ddRows = m => (m.matched_by === 'row' ? Math.max(m.rows_added || 0, m.rows_removed || 0) : (m.rows_changed || 0) + (m.rows_added || 0) + (m.rows_removed || 0)) * sampleK(m);
     function ddBar(m, mini) {
       const parts = [['same', m.rows_same], ['changed', m.rows_changed], ['added', m.rows_added], ['removed', m.rows_removed]];
       const total = parts.reduce((sum, p) => sum + (p[1] || 0), 0);
