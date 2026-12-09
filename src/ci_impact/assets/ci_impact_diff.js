@@ -30,7 +30,7 @@
       sumEl.innerHTML = '<b>' + fmt(models.filter(m => m.status !== 'identical').length) + '</b> of ' + fmt(models.length + skipped.length) + ' models changed · ' +
         '<span class="c-chg">' + pre + fmt(tot('rows_changed')) + ' rows changed</span> · <span class="c-add">+' + pre + fmt(tot('rows_added')) +
         '</span> · <span class="c-rem">−' + pre + fmt(tot('rows_removed')) + '</span>' +
-        (anySampled ? ' <span class="dd-sample" data-testid="diff-sample-note">≈ estimate from a key sample</span>' : '') +
+        (anySampled ? ' <span class="dd-sample" data-testid="diff-sample-note">≈ estimate from a ' + (models.some(m => k(m) > 1 && m.matched_by !== 'row') ? 'key' : 'row') + ' sample</span>' : '') +
         (tot('rows_prod_only') ? ' · <span class="muted" data-testid="diff-prod-only" title="The CI build holds only part of the data: rows that exist only in prod were not compared.">' +
           pre + fmt(tot('rows_prod_only')) + ' prod rows not in the CI build</span>' : '');
       const top = shown.reduce((b, m) => (!b || impact(m) > impact(b) ? m : b), null);
@@ -172,7 +172,7 @@
           }).join('') + '</tbody></table>';
         }
         if (ign.length) h += '<p class="ddsame muted" data-testid="diff-ignored">' + ign.length + ' ignored: ' + ign.map(c => esc(c.name) + ' <span title="' + esc(c.reason || '') + '">(' + esc((c.reason || '').split(' (')[0]) + ')</span>').join(', ') + '</p>';
-        if (same.length) h += '<details class="ddsame muted" data-testid="diff-unchanged"><summary>' + same.length + ' unchanged columns</summary>' + same.map(c => esc(c.name) + (c.type_changed ? ' <span title="' + (c.changed_rows === null ? 'type changed; values not compared (no key)' : 'type changed, values equal when rounded') + '">(' + esc(c.type_prod) + ' → ' + esc(c.type_ci) + ')</span>' : '')).join(', ') + '</details>';
+        if (same.length) h += '<details class="ddsame muted" data-testid="diff-unchanged"><summary>' + same.length + ' unchanged columns</summary>' + same.map(c => esc(c.name) + (c.type_changed ? ' <span title="' + (m.matched_by === 'row' ? 'type changed; rows matched on their values' : c.changed_rows === null ? 'type changed; values not compared (no key)' : 'type changed, values equal when rounded') + '">(' + esc(c.type_prod) + ' → ' + esc(c.type_ci) + ')</span>' : '')).join(', ') + '</details>';
         return h;
       }
 
@@ -254,12 +254,13 @@
 
       function summaryWarningsHtml(m) {
         let w = '';
-        if (m.status === 'no_key') w += '<p class="dd-warn" data-testid="diff-nokey">No key to match rows on — only row counts and columns are compared. Declare a primary key, a <code>unique</code> test, or set <code>meta.pr_impact_pk</code>.</p>';
+        if (m.matched_by === 'row') w += '<p class="dd-warn" data-testid="diff-rowmatch">No key: rows are matched on all their values. A row with one changed value counts as one added and one removed. Declare a primary key, a <code>unique</code> test, or set <code>meta.pr_impact_pk</code> for a per-column diff.</p>';
+        else if (m.status === 'no_key') w += '<p class="dd-warn" data-testid="diff-nokey">No key to match rows on — only row counts and columns are compared. Declare a primary key, a <code>unique</code> test, or set <code>meta.pr_impact_pk</code>.</p>';
         else if (m.error) w += '<p class="dd-warn" data-testid="diff-error">' + esc(m.error) + '</p>';
         if (m.dup_keys) w += '<p class="dd-warn" data-testid="diff-dup">Key <code>' + esc(m.key) + '</code> is not unique (prod: ' + fmt(m.dup_keys.prod) + ' keys, CI: ' + fmt(m.dup_keys.ci) + ' keys occur more than once). Those keys are left out of this diff.</p>';
-        if (m.rows_prod_only) w += '<p class="dd-warn" data-testid="diff-prod-only-model">' + est(m, m.rows_prod_only) + ' rows exist only in prod. The CI build holds part of the data, so only the ' + (m.status === 'no_key' ? fmt(m.rows_ci) : est(m, (m.rows_same || 0) + (m.rows_changed || 0))) + ' rows present on both sides are compared. A row this PR deletes would also land here.</p>';
+        if (m.rows_prod_only) w += '<p class="dd-warn" data-testid="diff-prod-only-model">' + est(m, m.rows_prod_only) + ' rows exist only in prod. The CI build holds part of the data, so only the ' + (m.status === 'no_key' ? fmt(m.rows_ci) : m.matched_by === 'row' ? est(m, m.rows_same) : est(m, (m.rows_same || 0) + (m.rows_changed || 0))) + ' rows present on both sides are compared. A row this PR deletes would also land here.</p>';
         if (m.partial_values_warning) w += '<p class="dd-warn" data-testid="diff-partial-values">The CI build holds part of the data. Totals per week or month in this model can be lower than in prod, so changed rows may come from the partial build, not from this PR.</p>';
-        if (m.sampled) w += '<p class="dd-warn" data-testid="diff-sampled">Compared on a 1-in-' + m.sampled.keep_one_in + ' key sample (table too large to join in full). Counts marked ≈ are scaled up from it.</p>';
+        if (m.sampled) w += '<p class="dd-warn" data-testid="diff-sampled">Compared on a 1-in-' + m.sampled.keep_one_in + (m.matched_by === 'row' ? ' row' : ' key') + ' sample (table too large to join in full). Counts marked ≈ are scaled up from it.</p>';
         return w;
       }
 

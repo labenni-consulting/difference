@@ -333,6 +333,39 @@ def test_model_without_a_key_explains_how_to_get_one(base_url):
         srv.shutdown()
 
 
+def test_model_matched_on_whole_rows_says_so(base_url):
+    payload = demo.build_demo_payload()
+    for x in payload["datadiff"]["models"]:
+        x["sampled"] = None
+    m = next(x for x in payload["datadiff"]["models"] if x["model"] == "fct_sales_line")
+    m.update({"status": "changed", "matched_by": "row", "key": None, "key_source": None, "error": None,
+              "rows": [], "rows_same": 5900, "rows_changed": 0, "rows_added": 40, "rows_removed": 0,
+              "rows_prod_only": 100, "sampled": {"keep_one_in": 20},
+              "columns": [dict(c, changed_rows=None, pct_same=None) for c in m["columns"] if c["status"] != "key"]})
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page(viewport={"width": 1280, "height": 900})
+            errors = []
+            pg.on("pageerror", lambda e: errors.append(str(e)))
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            pg.goto(f"{url}/ci/diff?pr=demo#fct_sales_line")
+            pg.wait_for_selector("[data-testid=diff-detail]")
+            t = pg.locator("[data-testid=diff-rowmatch]").inner_text()
+            assert "matched on all their values" in t and "pr_impact_pk" in t
+            assert pg.locator("[data-testid=diff-nokey]").count() == 0
+            assert "≈118,000 rows present on both sides" in pg.locator("[data-testid=diff-prod-only-model]").inner_text()
+            assert "1-in-20 row sample" in pg.locator("[data-testid=diff-sampled]").inner_text()
+            assert "row sample" in pg.locator("[data-testid=diff-sample-note]").inner_text()
+            assert "matched on" not in pg.locator("[data-testid=diff-meta]").inner_text()
+            assert not errors, errors
+            pg.screenshot(path=str(SHOTS / "08b-row-match.png"), full_page=True)
+            b.close()
+    finally:
+        srv.shutdown()
+
+
 def test_code_behind_the_diff_for_an_edited_model(page):
     code = page.locator("[data-testid=diff-code]")
     assert "models/marts/core/dim_item.sql" in code.inner_text()
