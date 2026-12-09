@@ -12,6 +12,18 @@ def test_tldr_counts_models_rows_and_risk():
     assert t.startswith("4 van 8 modellen veranderen in de data") and "rijen verschillen" in t and t.endswith("risico high.")
 
 
+def _row_payload(matched_by, rows_changed):
+    m = {"model": "x", "status": "changed", "matched_by": matched_by, "rows_changed": rows_changed,
+         "rows_added": 1000, "rows_removed": 1000, "sampled": None}
+    return {"datadiff": {"models": [m]}, "modified": ["x"], "risk": {"level": "low"}}
+
+
+def test_tldr_row_matched_counts_larger_side_keyed_counts_sum():
+    assert "1.000 rijen verschillen" in P.tldr(_row_payload("row", 0))
+    assert "2.000 rijen verschillen" in P.tldr(_row_payload("key", 0))
+    assert "2.300 rijen verschillen" in P.tldr(_row_payload("key", 300))
+
+
 def test_publish_writes_page_payload_and_frontmatter(tmp_path, monkeypatch):
     monkeypatch.setenv("FINDINGS_ROOT", str(tmp_path / "ev"))
     payload = demo.build_demo_payload()

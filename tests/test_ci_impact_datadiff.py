@@ -90,10 +90,166 @@ def test_new_model_has_no_prod_side(con):
     assert len(r["rows"]) == 4 and all(row["kind"] == "added" for row in r["rows"])
 
 
-def test_missing_key_degrades_to_counts(con):
+def test_missing_key_matches_rows_on_all_their_values(con):
     r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"),
                      ci=("ci", "dim_item"), primary_key=None, dialect="duckdb")
-    assert r["status"] == "no_key" and "primary key" in r["error"]
+    # row 2 changed colour (1 removed + 1 added), row 4 removed, row 5 added
+    assert r["status"] == "changed" and r["matched_by"] == "row" and r["key"] is None and r["error"] is None
+    assert (r["rows_same"], r["rows_changed"], r["rows_added"], r["rows_removed"]) == (2, 0, 2, 2)
+    assert all(c["changed_rows"] is None for c in r["columns"])
+
+
+def test_without_shared_columns_only_counts_are_compared(con):
+    con.execute("create table prod.x as select 1 as a")
+    con.execute("create table ci.x as select 1 as b")
+    r = D.diff_model(runner(con), model="x", prod=("prod", "x"), ci=("ci", "x"),
+                     primary_key=None, dialect="duckdb")
+    assert r["status"] == "no_key" and "primary key" in r["error"] and "matched_by" not in r
+
+
+@pytest.fixture()
+def nokey(con):
+    con.execute("create table prod.nk as select * from (values (1,'a'),(2,'b'),(3,'c')) t(id,v)")
+    return con
+
+
+def _nk(con, **kw):
+    return D.diff_model(runner(con), model="nk", prod=("prod", "nk"), ci=("ci", "nk"),
+                        primary_key=None, dialect="duckdb", **kw)
+
+
+def test_no_key_same_rows_in_another_order_are_identical(nokey):
+    nokey.execute("create table ci.nk as select * from prod.nk order by id desc")
+    r = _nk(nokey)
+    assert r["status"] == "identical" and r["matched_by"] == "row" and r["rows_same"] == 3
+
+
+def test_no_key_one_changed_value_is_one_added_and_one_removed(nokey):
+    nokey.execute("create table ci.nk as select id, case when id = 2 then 'B' else v end as v from prod.nk")
+    r = _nk(nokey)
+    assert r["status"] == "changed" and (r["rows_same"], r["rows_added"], r["rows_removed"]) == (2, 1, 1)
+
+
+def test_no_key_partial_build_with_only_prod_rows_is_identical(nokey):
+    nokey.execute("create table ci.nk as select * from prod.nk where id = 1")
+    r = _nk(nokey, ci_partial=True)
+    assert r["status"] == "identical" and (r["rows_same"], r["rows_prod_only"], r["rows_removed"]) == (1, 2, 0)
+
+
+def test_no_key_partial_build_with_a_ci_only_row_is_changed(nokey):
+    nokey.execute("create table ci.nk as select * from prod.nk where id = 1 union all select 9, 'z'")
+    r = _nk(nokey, ci_partial=True)
+    assert r["status"] == "changed" and (r["rows_added"], r["rows_prod_only"], r["rows_removed"]) == (1, 2, 0)
+
+
+def test_no_key_duplicate_rows_count_as_a_multiset(nokey):
+    nokey.execute("insert into prod.nk values (1, 'a')")
+    nokey.execute("create table ci.nk as select distinct * from prod.nk")
+    r = _nk(nokey)
+    assert r["status"] == "changed" and (r["rows_same"], r["rows_added"], r["rows_removed"]) == (3, 0, 1)
+
+
+def test_no_key_new_column_alone_adds_no_rows(nokey):
+    nokey.execute("create table ci.nk as select *, 1 as extra from prod.nk")
+    r = _nk(nokey)
+    assert r["status"] == "changed" and (r["rows_same"], r["rows_added"], r["rows_removed"]) == (3, 0, 0)
+
+
+def test_no_key_ignored_column_is_left_out_of_the_row_hash(nokey):
+    nokey.execute("create table ci.nk as select *, now() as loaded_at from prod.nk")
+    nokey.execute("alter table prod.nk add column loaded_at timestamp default timestamp '2026-01-01'")
+    r = _nk(nokey, exclude_columns={"loaded_at": "build time — changes on every run"})
+    assert r["status"] == "identical" and r["built"]["column"] == "loaded_at"
+
+
+def test_no_key_real_type_change_makes_the_model_changed(nokey):
+    nokey.execute("create table ci.nk as select cast(id as varchar) as id, v from prod.nk")
+    r = _nk(nokey)
+    assert r["rows_added"] == 0 and r["status"] == "changed"
+
+
+def test_no_key_double_versus_decimal_follows_rounding(con):
+    con.execute("create table prod.num as select cast(12.5 as double) as amt union all select 1.25")
+    con.execute("create table ci.num as select cast(12.5 as decimal(18,2)) as amt union all select 1.25")
+    kw = {"model": "num", "prod": ("prod", "num"), "ci": ("ci", "num"), "primary_key": None, "dialect": "duckdb"}
+    assert D.diff_model(runner(con), round_decimals=4, **kw)["status"] == "identical"
+    assert D.diff_model(runner(con), **kw)["status"] == "changed"
+
+
+def test_no_key_large_tables_are_row_hash_sampled(con):
+    con.execute("create table prod.big as select i % 50 as a, 'x' as b from range(2000) r(i)")
+    con.execute("create table ci.big as select i % 50 as a, case when i < 1000 then 'x' else 'y' end as b "
+                "from range(2000) r(i)")
+    kw = {"model": "big", "prod": ("prod", "big"), "ci": ("ci", "big"), "primary_key": None, "dialect": "duckdb"}
+    full = D.diff_model(runner(con), **kw)
+    s = D.diff_model(runner(con), max_rows=100, sample_mod=3, **kw)
+    assert full["sampled"] is None and (full["rows_same"], full["rows_added"], full["rows_removed"]) == (1000, 1000, 1000)
+    assert s["sampled"] == {"keep_one_in": 3} and s["status"] == "changed"
+    assert s["rows_same"] + s["rows_removed"] < 2000 and s["rows_same"] + s["rows_added"] < 2000
+    # identical rows land in the sample on both sides together
+    same = D.diff_model(runner(con), max_rows=100, sample_mod=3, model="big", prod=("prod", "big"),
+                        ci=("prod", "big"), primary_key=None, dialect="duckdb")
+    assert same["status"] == "identical" and same["rows_added"] == same["rows_removed"] == 0
+
+
+def test_walk_skips_the_child_of_a_key_less_parent_that_is_identical_by_row(nokey):
+    nokey.execute("create table ci.nk as select * from prod.nk order by id desc")
+    nokey.execute("create table prod.child as select * from prod.nk")
+    nokey.execute("create table ci.child as select * from prod.nk")
+    block = D.build_datadiff_payload(
+        runner(nokey), models={"nk", "child"}, edges=[{"from": "nk", "to": "child"}], modified={"nk"},
+        relation_for=lambda m: (("prod", m), ("ci", m)), key_for=lambda m: None, dialect="duckdb")
+    assert [m["model"] for m in block["models"]] == ["nk"] and block["models"][0]["status"] == "identical"
+    assert block["skipped"] == [{"model": "child", "parents": ["nk"], "reason": "no parent changed"}]
+
+
+def _walk_two(parent_res, child_diffed):
+    def diff_one(m):
+        if m == "p":
+            return dict(parent_res, model="p")
+        child_diffed.append(m)
+        return {"model": m, "status": "identical"}
+    return D.walk({"p", "c"}, [{"from": "p", "to": "c"}], {"p"}, diff_one)
+
+
+def test_walk_diffs_the_child_of_a_sampled_key_less_parent_that_reads_identical():
+    diffed = []
+    out = _walk_two({"status": "identical", "matched_by": "row", "sampled": {"keep_one_in": 20}}, diffed)
+    assert diffed == ["c"] and out["skipped"] == []
+
+
+def test_walk_skips_the_child_of_a_sampled_keyed_parent_that_reads_identical():
+    diffed = []
+    out = _walk_two({"status": "identical", "matched_by": None, "key": "id", "sampled": {"keep_one_in": 20}}, diffed)
+    assert diffed == [] and [s["model"] for s in out["skipped"]] == ["c"]
+
+
+def test_no_key_hash_tells_apart_values_that_join_to_the_same_text(con):
+    con.execute("create table prod.cl as select * from (values ('a|b','c'),(NULL,'x')) t(p,q)")
+    con.execute("create table ci.cl as select * from (values ('a','b|c'),('\u2205','x')) t(p,q)")
+    r = D.diff_model(runner(con), model="cl", prod=("prod", "cl"), ci=("ci", "cl"),
+                     primary_key=None, dialect="duckdb")
+    assert r["status"] == "changed" and (r["rows_same"], r["rows_added"], r["rows_removed"]) == (0, 2, 2)
+
+
+def test_failing_row_query_leaves_no_row_match_and_keeps_the_error(con, monkeypatch):
+    con.execute("create table prod.fq as select 1 as a")
+    con.execute("create table ci.fq as select 1 as a")
+    monkeypatch.setattr(D, "build_row_multiset_sql", lambda *a, **k: "select boom from nowhere")
+    r = D.diff_model(runner(con), model="fq", prod=("prod", "fq"), ci=("ci", "fq"),
+                     primary_key=None, dialect="duckdb")
+    assert r["status"] == "error" and r["error"] and "matched_by" not in r
+
+
+def test_declared_key_missing_from_ci_is_kept_when_rows_are_matched_on_values(con):
+    con.execute("create table prod.dk as select * from (values (1,'a'),(2,'b')) t(item_no,v)")
+    con.execute("create table ci.dk as select * from (values (1,'a'),(2,'b')) t(item_number,v)")
+    r = D.diff_model(runner(con), model="dk", prod=("prod", "dk"), ci=("ci", "dk"),
+                     primary_key="item_no", dialect="duckdb")
+    assert r["matched_by"] == "row" and r["declared_key"] == "item_no" and r["key"] is None
+    k = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"), ci=("ci", "dim_item"),
+                     primary_key="item_no", dialect="duckdb")
+    assert "declared_key" not in k
 
 
 def test_error_is_reported_not_raised(con):
@@ -370,6 +526,7 @@ def test_generated_sql_parses_as_postgres():
         D.build_sample_sql("prod.t", "ci.t", ["item_no"], shared, "changed", 10),
         f"select count(*) as n, sum({D._row_hash(['a', 'b'], 't', 'postgres')}) as h from prod.t t",
         f"select * from {D._without_dup_keys('prod.t', ['item_no'], ['prod.t', 'ci.t'])} z",
+        D.build_row_multiset_sql('"prod"."t"', '"ci"."t"', shared, "postgres", 20),
     ):
         sqlglot.parse_one(sql, read="postgres")
 
@@ -605,7 +762,7 @@ def test_ignoring_a_column_that_does_not_exist_is_harmless(con):
 def test_a_key_column_cannot_be_ignored_into_a_crash(con):
     r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"), ci=("ci", "dim_item"),
                      primary_key="item_no", dialect="duckdb", exclude_columns={"item_no": "oops"})
-    assert r["status"] in ("no_key", "error", "changed")  # no exception escapes
+    assert r["status"] == "changed" and r["matched_by"] == "row"  # key ignored → rows matched on values
 
 
 def test_changed_column_lists_old_to_new_value_counts(con):
@@ -664,7 +821,7 @@ def test_build_time_is_none_without_a_build_column(con):
 def test_row_hash_postgres_avoids_100_arg_limit():
     expr = D._row_hash([f"c{i}" for i in range(120)], "t", "postgres")
     assert "concat_ws('|', VARIADIC array[" in expr
-    assert 'coalesce(cast(t."c119" as text),' in expr
+    assert 'cast(t."c119" as text)' in expr and "length(" in expr
 
 
 def test_enrich_datadiff_duckdb_with_prod_cache(tmp_path):
@@ -778,7 +935,7 @@ def test_partial_build_still_reports_a_change_in_the_rows_it_built(partial):
 def test_partial_build_without_key_counts_prod_only_rows_apart(partial):
     r = D.diff_model(runner(partial), model="fct", prod=("prod", "fct"), ci=("ci", "fct"),
                      primary_key=None, dialect="duckdb", ci_partial=True)
-    assert r["status"] == "no_key" and (r["rows_removed"], r["rows_prod_only"]) == (0, 3)
+    assert r["status"] == "identical" and (r["rows_same"], r["rows_removed"], r["rows_prod_only"]) == (3, 0, 3)
 
 
 def test_double_versus_decimal_with_equal_values_is_no_change(con):
@@ -790,9 +947,20 @@ def test_double_versus_decimal_with_equal_values_is_no_change(con):
     assert r["status"] == "identical" and c["status"] == "same" and c["type_changed"]
 
 
-def test_double_versus_decimal_without_key_is_no_schema_change():
-    cols = D._schema_only_columns({"amt": "DECIMAL(18,2)"}, {"amt": "DOUBLE"})
-    assert cols[0]["status"] == "same"
+def test_double_versus_decimal_without_key_is_changed_without_rounding_same_with():
+    ci, prod = {"amt": "DECIMAL(18,2)"}, {"amt": "DOUBLE"}
+    assert D._schema_only_columns(ci, prod)[0]["status"] == "changed"
+    assert D._schema_only_columns(ci, prod, None, 4)[0]["status"] == "same"
+
+
+def test_row_matched_double_versus_decimal_without_rounding_makes_model_changed(con):
+    con.execute("create table prod.num as select 1 as id, cast(12.5 as double) as amt")
+    con.execute("create table ci.num as select 1 as id, cast(12.5 as decimal(18,2)) as amt")
+    kw = dict(model="num", prod=("prod", "num"), ci=("ci", "num"), primary_key=None, dialect="duckdb")
+    r = D.diff_model(runner(con), **kw)
+    assert r["matched_by"] == "row" and {c["name"]: c for c in r["columns"]}["amt"]["status"] == "changed" and r["status"] == "changed"
+    r = D.diff_model(runner(con), round_decimals=4, **kw)
+    assert {c["name"]: c for c in r["columns"]}["amt"]["status"] == "same" and r["status"] == "identical"
 
 
 def _added_column_parent(m):
@@ -914,7 +1082,7 @@ def test_double_versus_decimal_without_round_decimals_is_a_type_change(con):
 
 
 def test_fractional_type_change_without_key_is_flagged_but_not_a_schema_change():
-    cols = D._schema_only_columns({"amt": "DECIMAL(18,0)", "id": "INT"}, {"amt": "DECIMAL(18,2)", "id": "INT"})
+    cols = D._schema_only_columns({"amt": "DECIMAL(18,0)", "id": "INT"}, {"amt": "DECIMAL(18,2)", "id": "INT"}, None, 4)
     amt, ident = cols
     assert amt["status"] == "same" and amt["type_changed"] is True and "type_changed" not in ident
 

@@ -109,6 +109,7 @@ Regels voor je antwoord:
    - Leg uit wat er op kolomniveau gebeurt: welke kolommen zijn toegevoegd/verwijderd/gewijzigd, óf dat alle inhoudelijke kolommen gelijk blijven op het koppelveld (`key`) en welke kolommen eventueel worden genegeerd (`ignored_columns`).
 6. `rows_summary` (1 tot 2 bondige zinnen voor de sectie **Rows**):
    - Verklaar concreet wat de `changed`, `added` en/of `removed` rijen (of de nieuwe rijen bij `status = "new"`) inhoudelijk voorstellen op basis van `rows`, `sql_diff` en (indien aanwezig) `sample_rows`.
+   - Bij `matched_by = "row"` heeft het model geen sleutel: een rij met één gewijzigde waarde telt als één toegevoegde en één verwijderde rij. Noem `added`/`removed` dan niet zonder meer nieuwe of verwijderde rijen.
 7. `code_summary` (1 tot 2 bondige zinnen voor de sectie **Code behind this diff**):
    - Leg uit wat de SQL-wijziging in `sql_diff` concreet doet (of bij `origin = "inherited"` dat de SQL van dit model zelf ongewijzigd is).
 8. `lineage_summary` (1 tot 2 bondige zinnen voor de sectie **Column lineage**):
@@ -278,6 +279,9 @@ def distill_model_for_ai(
         "origin": m.get("origin"),
         "inherited_from": m.get("inherited_from") or [],
         "key": m.get("key"),
+        # "row": no key, rows matched on all values — a row with one changed value counts
+        # as one added and one removed, so +N/-N are not necessarily real inserts/deletes.
+        "matched_by": m.get("matched_by") or ("key" if m.get("key") else None),
         "built": m.get("built") or "unknown",
         "rows": {
             "prod": m.get("rows_prod"),

@@ -8,6 +8,7 @@ import pytest
 
 pw = pytest.importorskip("playwright.sync_api")
 
+from ci_impact import datadiff as D  # noqa: E402
 from ci_impact import demo  # noqa: E402
 from ci_impact.render import render_page  # noqa: E402
 
@@ -331,6 +332,93 @@ def test_model_without_a_key_explains_how_to_get_one(base_url):
             b.close()
     finally:
         srv.shutdown()
+
+
+def test_model_matched_on_whole_rows_says_so(base_url):
+    payload = demo.build_demo_payload()
+    for x in payload["datadiff"]["models"]:
+        x["sampled"] = None
+    m = next(x for x in payload["datadiff"]["models"] if x["model"] == "fct_sales_line")
+    m.update({"status": "changed", "matched_by": "row", "key": None, "key_source": None, "error": None,
+              "rows": [], "rows_same": 5900, "rows_changed": 0, "rows_added": 40, "rows_removed": 0,
+              "rows_prod_only": 100, "sampled": {"keep_one_in": 20},
+              "columns": D._schema_only_columns(*({c["name"]: c[t] for c in m["columns"]} for t in ("type_ci", "type_prod")))})
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page(viewport={"width": 1280, "height": 900})
+            errors = []
+            pg.on("pageerror", lambda e: errors.append(str(e)))
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            pg.goto(f"{url}/ci/diff?pr=demo#fct_sales_line")
+            pg.wait_for_selector("[data-testid=diff-detail]")
+            t = pg.locator("[data-testid=diff-rowmatch]").inner_text()
+            assert "matched on all their values" in t and "pr_impact_pk" in t
+            assert pg.locator("[data-testid=diff-nokey]").count() == 0
+            assert "≈118,000 rows present on both sides" in pg.locator("[data-testid=diff-prod-only-model]").inner_text()
+            assert "1-in-20 row sample" in pg.locator("[data-testid=diff-sampled]").inner_text()
+            assert "row sample" in pg.locator("[data-testid=diff-sample-note]").inner_text()
+            assert "matched on" not in pg.locator("[data-testid=diff-meta]").inner_text()
+            assert "compared as part of whole rows" in pg.locator("[data-testid=diff-unchanged]").inner_text()
+            assert "unchanged" not in pg.locator("#sec-summary").inner_text().lower()
+            assert not errors, errors
+            pg.screenshot(path=str(SHOTS / "08b-row-match.png"), full_page=True)
+            b.close()
+    finally:
+        srv.shutdown()
+
+
+def _fct_sales_line_page(base_url, **changes):
+    payload = demo.build_demo_payload()
+    for x in payload["datadiff"]["models"]:
+        x["sampled"] = None
+    m = next(x for x in payload["datadiff"]["models"] if x["model"] == "fct_sales_line")
+    m.update({"rows": [], "rows_prod_only": 0, "sampled": None, **changes})
+    return payload
+
+
+def _warning_testids(payload):
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page(viewport={"width": 1280, "height": 900})
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            pg.goto(f"{url}/ci/diff?pr=demo#fct_sales_line")
+            pg.wait_for_selector("[data-testid=diff-detail]")
+            ids = {t: pg.locator(f"[data-testid={t}]").count() for t in ("diff-declared-key", "diff-rowmatch")}
+            text = pg.locator("[data-testid=diff-declared-key]").first.inner_text() if any(ids.values()) else ""
+            b.close()
+            return ids, text
+    finally:
+        srv.shutdown()
+
+
+def test_declared_key_that_became_unusable_gets_its_own_warning(base_url):
+    ids, text = _warning_testids(_fct_sales_line_page(
+        base_url, status="changed", matched_by="row", key=None, declared_key="item_no", error=None))
+    assert ids["diff-declared-key"] == 1 and ids["diff-rowmatch"] == 0
+    assert "item_no" in text and "missing from the CI build" in text
+
+
+def test_row_matched_kpi_counts_larger_side_not_the_sum(base_url):
+    payload = _fct_sales_line_page(
+        base_url, status="changed", matched_by="row", key=None, error=None, rows_prod=1000, rows_ci=1000,
+        rows_same=0, rows_changed=0, rows_added=1000, rows_removed=1000)
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page(viewport={"width": 1280, "height": 900})
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            pg.goto(f"{url}/ci/diff?pr=demo#fct_sales_line")
+            pg.wait_for_selector("[data-testid=diff-detail]")
+            kpi = pg.locator(".kpi", has_text="rows changed").inner_text()
+            b.close()
+    finally:
+        srv.shutdown()
+    assert "1,000" in kpi and "100.0%" in kpi and "2,000" not in kpi and "200.0%" not in kpi
 
 
 def test_code_behind_the_diff_for_an_edited_model(page):
@@ -1084,3 +1172,25 @@ def test_pr_with_only_removals_does_not_claim_the_report_has_no_models():
 def test_demo_payload_carries_removals_next_to_the_test_diff():
     payload = demo.build_demo_payload()
     assert payload["removed_models"] and payload["removed_tests"] and payload["test_diffs"]["tests"]
+
+
+def test_overview_rows_differ_kpi_counts_larger_side_for_row_matched(base_url):
+    payload = _fct_sales_line_page(
+        base_url, status="changed", matched_by="row", key=None, error=None, rows_prod=1000, rows_ci=1000,
+        rows_same=0, rows_changed=0, rows_added=1000, rows_removed=1000)
+    for x in payload["datadiff"]["models"]:
+        if x["model"] != "fct_sales_line":
+            x.update(status="identical", rows_changed=0, rows_added=0, rows_removed=0)
+    srv, url = demo.serve(render_page(payload))
+    try:
+        with pw.sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page(viewport={"width": 1280, "height": 900})
+            pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+            pg.goto(f"{url}/ci/overview?pr=demo")
+            pg.wait_for_selector("#overview-kpis .kpi")
+            kpi = pg.locator("#overview-kpis .kpi", has_text="rows differ").inner_text()
+            b.close()
+    finally:
+        srv.shutdown()
+    assert "1,000" in kpi and "2,000" not in kpi

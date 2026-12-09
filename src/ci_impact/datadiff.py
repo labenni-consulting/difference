@@ -207,13 +207,57 @@ def build_sample_sql(
 
 
 def _row_hash(cols: list[str], alias: str, dialect: str) -> str:
-    parts = ", ".join(f"coalesce(cast({alias}.{q(c)} as text), '\u2205')" for c in cols)
+    return _row_hash_exprs([f"{alias}.{q(c)}" for c in cols], dialect)
+
+
+def _row_hash_exprs(exprs: list[str], dialect: str) -> str:
+    """Hash of one row built from SQL expressions; NULL hashes as a fixed marker."""
+    # Length prefix per value keeps the encoding unambiguous: ('a|b','c') != ('a','b|c'), and a
+    # NULL (no prefix, just the marker) never equals the text of the marker.
+    parts = ", ".join(
+        f"coalesce(cast(length(cast({e} as text)) as text) || ':' || cast({e} as text), '\u2205')"
+        for e in exprs
+    )
     if dialect == "postgres":
         # VARIADIC ARRAY avoids PostgreSQL's 100-argument FUNC_MAX_ARGS limit on wide models.
         row = f"concat_ws('|', VARIADIC array[{parts}])"
         return f"cast(('x' || substr(md5({row}), 1, 15))::bit(60)::bigint as numeric)"
     row = f"concat_ws('|', {parts})"
     return f"cast(hash({row}) as hugeint)"
+
+
+def _row_exprs(shared: Cmp, alias: str) -> list[str]:
+    """Each shared column normalised the way ``Cmp.differs`` compares it (fractional → rounded)."""
+    out = []
+    for c in shared:
+        col = f"{alias}.{q(c)}"
+        if shared.dec is not None and c in shared.numeric:
+            col = f"round(cast({col} as {shared.numtype}), {int(shared.dec)})"
+        out.append(col)
+    return out
+
+
+def build_row_multiset_sql(
+    prod_rel: str, ci_rel: str, shared: Cmp, dialect: str, sample_mod: int | None = None,
+) -> str:
+    """Compare two tables as multisets of whole rows (for models without a key).
+
+    Rows are counted per row hash on each side; a hash held n times in prod and m times in CI
+    gives min(n, m) same rows and the rest prod-only or CI-only. With ``sample_mod`` only
+    hashes divisible by it are kept, so identical rows are sampled identically on both sides.
+    """
+    def side(src: str) -> str:
+        h = _row_hash_exprs(_row_exprs(shared, "t"), dialect)
+        where = f" where s.h % {int(sample_mod)} = 0" if sample_mod else ""
+        return f"(select s.h, count(*) as n from (select {h} as h from {src} t) s{where} group by s.h)"
+
+    pn, cn = "coalesce(p.n, 0)", "coalesce(c.n, 0)"
+    return (
+        f"select sum(least({pn}, {cn})) as same,\n"
+        f"  sum(greatest({cn} - {pn}, 0)) as ci_only,\n"
+        f"  sum(greatest({pn} - {cn}, 0)) as prod_only\n"
+        f"from {side(prod_rel)} p full outer join {side(ci_rel)} c on p.h = c.h"
+    )
 
 
 def _fingerprint(run: Run, src: str, cols: list[str], dialect: str) -> tuple[int, int]:
@@ -326,19 +370,12 @@ def diff_model(
 
         keys = split_key(primary_key)
         if not keys or any(k not in shared for k in keys):
-            out["status"] = "no_key"
-            out["error"] = (
-                "No usable primary key (set meta.pr_impact_pk) — only row counts and "
-                "the column list are compared."
-            )
-            out["rows_added"] = max(0, (out["rows_ci"] or 0) - (out["rows_prod"] or 0))
-            out["rows_removed"] = max(0, (out["rows_prod"] or 0) - (out["rows_ci"] or 0))
-            if ci_partial:
-                out["rows_prod_only"], out["rows_removed"] = out["rows_removed"], 0
-            out["columns"] = _schema_only_columns(ci_cols, prod_cols)
-            if added_cols or removed_cols or out["rows_prod"] != out["rows_ci"]:
-                out["status"] = "no_key"
-            return out
+            out["columns"] = _schema_only_columns(ci_cols, prod_cols, ignored, round_decimals)
+            if keys:
+                out["declared_key"] = primary_key
+            if not shared:
+                return _counts_only(out, ci_partial)
+            return _diff_by_row(run, out, prod, ci, shared, ignored, dialect, max_rows, sample_mod, ci_partial)
 
         mod = sample_mod if max(out["rows_prod"], out["rows_ci"]) > max_rows else None
         if mod:
@@ -431,6 +468,42 @@ def diff_model(
         return out
 
 
+def _counts_only(out: dict[str, Any], ci_partial: bool) -> dict[str, Any]:
+    """No key and no shared column to match rows on: compare row counts and the column list only."""
+    out["status"] = "no_key"
+    out["error"] = ("No usable primary key (set meta.pr_impact_pk) — only row counts and "
+                    "the column list are compared.")
+    out["rows_added"] = max(0, (out["rows_ci"] or 0) - (out["rows_prod"] or 0))
+    out["rows_removed"] = max(0, (out["rows_prod"] or 0) - (out["rows_ci"] or 0))
+    if ci_partial:
+        out["rows_prod_only"], out["rows_removed"] = out["rows_removed"], 0
+    return out
+
+
+def _diff_by_row(
+    run: Run, out: dict[str, Any], prod: tuple[str, str], ci: tuple[str, str], shared: Cmp,
+    ignored: dict[str, str], dialect: str, max_rows: int, sample_mod: int, ci_partial: bool,
+) -> dict[str, Any]:
+    """No key: match rows on all their shared values. A row with one changed value counts as
+    one CI-only row plus one prod-only row."""
+    mod = sample_mod if max(out["rows_prod"], out["rows_ci"]) > max_rows else None
+    if mod:
+        out["sampled"] = {"keep_one_in": mod}
+    r = run(build_row_multiset_sql(rel(prod), rel(ci), shared, dialect, mod))[0]
+    out["matched_by"], out["key"], out["error"] = "row", None, None
+    same, ci_only, prod_only = (int(r[k] or 0) for k in ("same", "ci_only", "prod_only"))
+    out["rows_same"], out["rows_added"], out["rows_changed"] = same, ci_only, 0
+    if ci_partial:
+        out["rows_prod_only"], out["rows_removed"] = prod_only, 0
+    else:
+        out["rows_removed"] = prod_only
+    out["built"] = _built_at(run, prod, ci, ignored)
+    schema_changed = any(c["status"] in ("added", "removed", "changed") for c in out["columns"])
+    if ci_only or schema_changed or (prod_only and not ci_partial):
+        out["status"] = "changed"
+    return out
+
+
 def _type_changed(shared: Cmp, col: str) -> bool:
     """A real type change. Two fractional types (``double`` vs ``decimal(18,2)``) are compared
     on their rounded values, so a different spelling of "a number with decimals" is no change
@@ -439,12 +512,22 @@ def _type_changed(shared: Cmp, col: str) -> bool:
     return not shared[col] and not (col in shared.numeric and shared.dec is not None)
 
 
-def _schema_only_columns(ci_cols: dict[str, str], prod_cols: dict[str, str]) -> list[dict[str, Any]]:
-    res = []
+def _schema_only_columns(
+    ci_cols: dict[str, str], prod_cols: dict[str, str], ignored: dict[str, str] | None = None,
+    round_decimals: int | None = None,
+) -> list[dict[str, Any]]:
+    ign = ignored or {}
+    res: list[dict[str, Any]] = []
     for c, t in ci_cols.items():
+        if c in ign:
+            res.append({"name": c, "status": "ignored", "reason": ign[c], "changed_rows": None,
+                        "pct_same": None, "type_prod": prod_cols.get(c), "type_ci": t})
+            continue
         if c not in prod_cols:
             st = "added"
-        elif prod_cols[c] == t or (_is_fractional(prod_cols[c]) and _is_fractional(t)):
+        elif prod_cols[c] == t or (
+            round_decimals is not None and _is_fractional(prod_cols[c]) and _is_fractional(t)
+        ):
             st = "same"
         else:
             st = "changed"
@@ -610,7 +693,8 @@ def walk(
         ps = sorted(set(parents[m]))
         changed_parents = [
             p for p in ps
-            if (results.get(p, {}).get("status") in changed_status or results.get(p, {}).get("dup_keys"))
+            if (results.get(p, {}).get("status") in changed_status or results.get(p, {}).get("dup_keys")
+                or _sampled_row_match(results.get(p, {})))
             and not _only_unread_new_columns(results[p], reads(m, p) if reads else None)
         ]
         if m not in modified and not changed_parents:
@@ -636,6 +720,11 @@ def walk(
         results[m] = res
     ordered = [results[m] for m in topo_order(models, edges) if m in results]
     return {"models": ordered, "skipped": skipped}
+
+
+def _sampled_row_match(res: dict[str, Any]) -> bool:
+    """Key-less parent compared on a hash sample: an unsampled change would read as identical."""
+    return res.get("matched_by") == "row" and bool(res.get("sampled"))
 
 
 def _only_unread_new_columns(parent: dict[str, Any], read: set[str] | None) -> bool:
