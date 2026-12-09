@@ -111,7 +111,11 @@
         return { cls: 'changed', label: rows ? (sampleK(d) > 1 ? '≈' : '') + fmtN(rows) + ' rows' : 'schema change' };
       }
       const sk = ddSkipBy[n];
-      if (sk) return { cls: 'skipped', label: sk.reason === 'not modified' ? 'not edited' : /added columns/.test(sk.reason || '') ? 'new columns unused' : 'parents identical' };
+      if (sk) {
+        const po = sk.parent_prod_only || [];
+        return { cls: 'skipped', label: sk.reason === 'not modified' ? 'not edited' : /added columns/.test(sk.reason || '') ? 'new columns unused' : 'parents identical',
+          note: po.length ? po.join(', ') + ' changed in this PR and has rows that exist only in prod; if the PR deletes rows, this model was not checked for it.' : '' };
+      }
       return { cls: 'unknown', label: ddData.enabled ? 'not compared' : 'no data diff' };
     }
     // Opening a model (sidebar, Overview, Lineage) switches to the Data diff tab without a page load.
@@ -279,6 +283,7 @@
         const rows = ciRows[n] != null ? ciRows[n] : (d && d.rows_ci != null ? d.rows_ci : null);
         const link = ddData.enabled ? '<a href="' + tabUrl('diff', encodeURIComponent(n)) + '" data-open="' + esc(n) + '"><code>' + esc(n) + '</code></a>' : '<code>' + esc(n) + '</code>';
         return '<tr class="' + (modified.has(n) ? 'row-modified' : 'row-upstream') + '"><td>' + link + '</td><td><span class="chip ' + st.cls + '">' + esc(st.label) + '</span>' +
+          (st.note ? '<div class="muted" data-testid="skipped-parent-prod-only">' + esc(st.note) + '</div>' : '') +
           (excluded.has(n) ? ' <span class="chip skipped">ci_exclude</span>' : '') + '</td><td class="num">' + fmtN(rows) + '</td><td class="resbar">' + (d && d.status !== 'error' ? ddBar(d, false) : '') + '</td><td class="num">' + colTxt + '</td></tr>';
       }).join('') + '</tbody></table>';
     })();

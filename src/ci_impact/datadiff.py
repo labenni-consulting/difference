@@ -617,7 +617,11 @@ def walk(
             unread = [p for p in ps if results.get(p, {}).get("status") == "changed"]
             reason = ("parent only added columns this model does not read" if unread
                       else "no parent changed" if ps else "not modified")
-            skipped.append({"model": m, "parents": ps, "reason": reason})
+            entry = {"model": m, "parents": ps, "reason": reason}
+            prod_only = [p for p in ps if p in modified and results.get(p, {}).get("rows_prod_only", 0) > 0]
+            if prod_only:
+                entry["parent_prod_only"] = prod_only
+            skipped.append(entry)
             continue
         res = diff_one(m)
         res["role"] = "modified" if m in modified else "downstream"
@@ -912,12 +916,15 @@ def build_datadiff_payload(
                 "rows_changed": 0, "rows_added": 0, "rows_removed": 0, "rows_prod_only": 0, "columns": [], "rows": [],
                 "sampled": None, "dup_keys": None, "identical_by_hash": False, "error": str(exc),
             }
-        return diff_model(run, model=m, prod=prod, ci=ci, primary_key=key_for(m),
-                          dialect=dialect, row_limit=row_limit, max_rows=max_rows,
-                          sample_mod=sample_mod, round_decimals=round_decimals,
-                          key_source=key_source_for(m) if key_source_for else None,
-                          exclude_columns=exclude_for(m) if exclude_for else None,
-                          ci_partial=ci_partial)
+        res = diff_model(run, model=m, prod=prod, ci=ci, primary_key=key_for(m),
+                         dialect=dialect, row_limit=row_limit, max_rows=max_rows,
+                         sample_mod=sample_mod, round_decimals=round_decimals,
+                         key_source=key_source_for(m) if key_source_for else None,
+                         exclude_columns=exclude_for(m) if exclude_for else None,
+                         ci_partial=ci_partial)
+        if ci_partial and res.get("rows_changed"):
+            res["partial_values_warning"] = True
+        return res
 
     sql_by_model = {m: [(info or {}).get("compiled_sql"), (info or {}).get("sql")]
                     for m, info in (model_code or {}).items()}

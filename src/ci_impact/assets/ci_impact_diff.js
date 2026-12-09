@@ -258,6 +258,7 @@
         else if (m.error) w += '<p class="dd-warn" data-testid="diff-error">' + esc(m.error) + '</p>';
         if (m.dup_keys) w += '<p class="dd-warn" data-testid="diff-dup">Key <code>' + esc(m.key) + '</code> is not unique (prod: ' + fmt(m.dup_keys.prod) + ' keys, CI: ' + fmt(m.dup_keys.ci) + ' keys occur more than once). Those keys are left out of this diff.</p>';
         if (m.rows_prod_only) w += '<p class="dd-warn" data-testid="diff-prod-only-model">' + est(m, m.rows_prod_only) + ' rows exist only in prod. The CI build holds part of the data, so only the ' + (m.status === 'no_key' ? fmt(m.rows_ci) : est(m, (m.rows_same || 0) + (m.rows_changed || 0))) + ' rows present on both sides are compared. A row this PR deletes would also land here.</p>';
+        if (m.partial_values_warning) w += '<p class="dd-warn" data-testid="diff-partial-values">The CI build holds part of the data. Totals per week or month in this model can be lower than in prod, so changed rows may come from the partial build, not from this PR.</p>';
         if (m.sampled) w += '<p class="dd-warn" data-testid="diff-sampled">Compared on a 1-in-' + m.sampled.keep_one_in + ' key sample (table too large to join in full). Counts marked ≈ are scaled up from it.</p>';
         return w;
       }

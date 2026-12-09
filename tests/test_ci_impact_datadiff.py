@@ -917,3 +917,44 @@ def test_fractional_type_change_without_key_is_flagged_but_not_a_schema_change()
     cols = D._schema_only_columns({"amt": "DECIMAL(18,0)", "id": "INT"}, {"amt": "DECIMAL(18,2)", "id": "INT"})
     amt, ident = cols
     assert amt["status"] == "same" and amt["type_changed"] is True and "type_changed" not in ident
+
+
+def _prod_only_parent(m):
+    if m == "fct":
+        return {"model": m, "status": "identical", "rows_changed": 0, "rows_added": 0, "rows_removed": 0,
+                "rows_prod_only": 5, "columns": []}
+    return {"model": m, "status": "identical", "rows_changed": 0, "rows_added": 0, "rows_removed": 0, "columns": []}
+
+
+def test_skipped_child_of_modified_parent_with_prod_only_rows_carries_a_flag():
+    out = D.walk({"fct", "agg"}, [{"from": "fct", "to": "agg"}], {"fct"}, _prod_only_parent)
+    assert [m["model"] for m in out["models"]] == ["fct"]
+    assert out["skipped"] == [{"model": "agg", "parents": ["fct"], "reason": "no parent changed",
+                               "parent_prod_only": ["fct"]}]
+
+
+def test_skipped_child_of_unmodified_parent_has_no_prod_only_flag():
+    def diff(m):
+        res = _prod_only_parent(m)
+        res["status"] = "changed" if m == "root" else "identical"
+        res["rows_changed"] = 1 if m == "root" else 0
+        res["rows_prod_only"] = 5 if m == "fct" else 0
+        return res
+    edges = [{"from": "root", "to": "fct"}, {"from": "fct", "to": "agg"}]
+    out = D.walk({"root", "fct", "agg"}, edges, {"root"}, diff)
+    assert [m["model"] for m in out["models"]] == ["root", "fct"]
+    assert out["skipped"] == [{"model": "agg", "parents": ["fct"], "reason": "no parent changed"}]
+
+
+def test_partial_values_warning_only_when_partial_and_rows_changed(partial):
+    partial.execute("update ci.fct set amt = 99 where id = 2")
+
+    def build(flag):
+        return D.build_datadiff_payload(
+            runner(partial), models={"fct"}, edges=[], modified={"fct"},
+            relation_for=lambda m: (("prod", "fct"), ("ci", "fct")), key_for=lambda m: "id",
+            dialect="duckdb", ci_partial=flag)["models"][0]
+    assert build(True)["partial_values_warning"] is True
+    assert "partial_values_warning" not in build(False)
+    partial.execute("update ci.fct set amt = 20 where id = 2")
+    assert "partial_values_warning" not in build(True)
