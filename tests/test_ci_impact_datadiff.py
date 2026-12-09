@@ -1228,6 +1228,18 @@ def test_where_by_key_with_composite_key_and_sampling():
     c.close()
 
 
+def test_where_row_whose_filtered_column_becomes_null_is_changed_not_removed():
+    c = duckdb.connect(":memory:")
+    c.execute("create schema prod; create schema ci")
+    c.execute("create table prod.t as select * from (values (1,'red'),(2,'red'),(3,'blue')) t(id,color)")
+    c.execute("create table ci.t as select * from (values (1,'red'),(2,null),(3,'blue')) t(id,color)")
+    r = D.diff_model(runner(c), model="t", prod=("prod", "t"), ci=("ci", "t"), primary_key="id",
+                     dialect="duckdb", where="color = 'red'")
+    assert (r["rows_prod"], r["rows_ci"]) == (2, 2)
+    assert (r["rows_changed"], r["rows_removed"], r["rows_added"]) == (1, 0, 0)
+    c.close()
+
+
 def test_by_key_sql_is_a_union_of_two_branches_not_an_or_in_subselect():
     sql = D._by_key(("ci", "t"), ("prod", "t"), ["a", "b"], "f = 1")
     assert sql.count("union all") == 1 and "is not true" in sql
