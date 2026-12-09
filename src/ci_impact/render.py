@@ -67,6 +67,7 @@ def render_page(payload: dict) -> str:
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
   <title>CI impact — PR {pr}</title>
   <style>
 {css}

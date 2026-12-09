@@ -105,7 +105,7 @@
         const hitModels = new Set(hit.map(k => k.split('.')[0]));
         const trim = s => s.length > 38 ? s.slice(0, 37) + '…' : s;
         let svg = '<svg class="lin-svg" width="' + width * state.zoom + '" height="' + height * state.zoom + '" viewBox="0 0 ' + width + ' ' + height + '" role="img" aria-label="Impact graph">' +
-          '<defs><marker id="lin-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#8b95a5"/></marker></defs>';
+          '<defs><marker id="lin-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="lin-arrow" d="M0,0 L8,4 L0,8 z" fill="#8b95a5"/></marker></defs>';
         edges.forEach(e => {
           const a = pos[e.from], b = pos[e.to];
           if (!a || !b) return;
