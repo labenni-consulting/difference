@@ -34,6 +34,18 @@ def docglow_base_url(cfg: dict[str, Any], pr_number: str | None = None) -> str:
     return cfg.get("docglow_base_url", DOCGLOW_SWA_PROD_URL).rstrip("/")
 
 
+def ci_page_url(cfg: dict[str, Any], pr_number: str, base: str) -> str:
+    """Link to the PR's CI impact page.
+
+    ``ci_page_url_template`` (with ``{pr}``) points at a standalone page, such as
+    a per-PR static site slot; without it the page is served under ``base``.
+    """
+    template = cfg.get("ci_page_url_template")
+    if template:
+        return template.format(pr=pr_number)
+    return f"{base}/ci/overview?pr={pr_number}"
+
+
 def _hash_route_url(base: str, route: str) -> str:
     path = route if route.startswith("/") else f"/{route}"
     return f"{base}/#{path}"
