@@ -1192,3 +1192,50 @@ def test_unlocatable_model_result_has_where_key():
     r = D.build_datadiff_payload(lambda sql: [], models={"x"}, edges=[], modified={"x"},
                                  relation_for=boom, key_for=lambda m: "id", dialect="duckdb")["models"][0]
     assert r["status"] == "error" and r["where"] is None
+
+
+def _flip_con():
+    c = duckdb.connect(":memory:")
+    c.execute("create schema prod; create schema ci")
+    c.execute("create table prod.t as select * from (values (41,false,'a'),(42,true,'b'),(43,false,'c')) "
+              "t(id,is_voucher,note)")
+    # 42 flips true -> false; 43 flips false -> true (matches only in CI)
+    c.execute("create table ci.t as select * from (values (41,false,'a'),(42,false,'b'),(43,true,'c')) "
+              "t(id,is_voucher,note)")
+    return c
+
+
+def test_where_row_whose_filtered_column_flips_is_changed_not_removed_or_added():
+    c = _flip_con()
+    r = D.diff_model(runner(c), model="t", prod=("prod", "t"), ci=("ci", "t"), primary_key="id",
+                     dialect="duckdb", where="is_voucher")
+    assert (r["rows_prod"], r["rows_ci"]) == (2, 2)
+    assert (r["rows_changed"], r["rows_removed"], r["rows_added"], r["rows_same"]) == (2, 0, 0, 0)
+    assert r["status"] == "changed"
+    only_ci = D.diff_model(runner(c), model="t", prod=("prod", "t"), ci=("ci", "t"), primary_key="id",
+                           dialect="duckdb", where="id = 43 and is_voucher")
+    assert (only_ci["rows_changed"], only_ci["rows_added"], only_ci["rows_removed"]) == (1, 0, 0)
+    c.close()
+
+
+def test_where_by_key_with_composite_key_and_sampling():
+    c = _flip_con()
+    c.execute("create table prod.m as select id as a, note as b, is_voucher from prod.t")
+    c.execute("create table ci.m as select id as a, note as b, is_voucher from ci.t")
+    r = D.diff_model(runner(c), model="m", prod=("prod", "m"), ci=("ci", "m"), primary_key="a, b",
+                     dialect="duckdb", where="is_voucher", max_rows=0, sample_mod=1)
+    assert (r["rows_changed"], r["rows_removed"], r["rows_added"]) == (2, 0, 0)
+    c.close()
+
+
+def test_where_missing_table_keeps_the_real_error(con):
+    r = D.diff_model(runner(con), model="dim_item", prod=("prod", "dim_item"), ci=("ci", "nope"),
+                     primary_key="item_no", dialect="duckdb", where="item_no > 0")
+    assert r["status"] == "error"
+    assert "where filter fails" not in r["error"] and "nope" in r["error"]
+
+
+def test_where_matching_nothing_on_new_model_is_an_error(con):
+    r = D.diff_model(runner(con), model="dim_item", prod=None, ci=("ci", "dim_item"),
+                     primary_key="item_no", dialect="duckdb", where="item_no > 99")
+    assert r["status"] == "error" and "matched no rows" in r["error"]

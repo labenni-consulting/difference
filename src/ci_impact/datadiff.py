@@ -98,7 +98,21 @@ def _from(schema_table: tuple[str, ...], where: str | None = None) -> str:
 
 
 def _count(run: Run, schema_table: tuple[str, ...], where: str | None = None) -> int:
-    return int(run(f"select count(*) as n from {_from(schema_table, where)} n")[0]["n"])
+    return _count_src(run, _from(schema_table, where))
+
+
+def _count_src(run: Run, src: str) -> int:
+    return int(run(f"select count(*) as n from {src} n")[0]["n"])
+
+
+def _by_key(side: tuple[str, ...], other: tuple[str, ...], keys: list[str], where: str) -> str:
+    """Rows of ``side`` whose key matches ``where`` on either side: the row itself, or the same key on ``other``.
+
+    So a row whose filtered column changes stays one changed row instead of a removed plus an added one."""
+    wk = ", ".join(f"w.{q(k)}" for k in keys)
+    ok = ", ".join(f"o.{q(k)}" for k in keys)
+    return (f"(select * from {rel(side)} w where ({where}) "
+            f"or ({wk}) in (select {ok} from {rel(other)} o where ({where})))")
 
 
 def _key_hash(keys: list[str], alias: str, dialect: str) -> str:
@@ -106,17 +120,11 @@ def _key_hash(keys: list[str], alias: str, dialect: str) -> str:
     return f"abs(hashtext({expr}))" if dialect == "postgres" else f"hash({expr})"
 
 
-def _source(
-    schema_table: tuple[str, str],
-    keys: list[str],
-    sample_mod: int | None,
-    dialect: str,
-    where: str | None = None,
-) -> str:
+def _source(base: str, keys: list[str], sample_mod: int | None, dialect: str) -> str:
     if not sample_mod:
-        return _from(schema_table, where)
+        return base
     return (
-        f"(select * from {_from(schema_table, where)} t "
+        f"(select * from {base} t "
         f"where {_key_hash(keys, 't', dialect)} % {int(sample_mod)} = 0)"
     )
 
@@ -323,10 +331,12 @@ def _diff_model(
 ) -> dict[str, Any]:
     """Diff one model. Never raises: failures come back as ``status: error``.
 
-    ``where``: compare only the rows matching this filter, on both sides (e.g. one invoice:
+    ``where``: compare only the rows matching this filter (e.g. one invoice:
     ``document_no = 'WF123'``). It is plain SQL on the model's own columns, unqualified; the
-    caller owns it (never user input). Row counts and sampling then follow the filtered rows;
-    ``built`` (the build time) still describes the whole table, not the selection.
+    caller owns it (never user input). With a key, a row is selected when it matches on prod or
+    on CI, and both sides are cut to those keys, so a row whose filtered column changes counts as
+    changed; without a key each side is filtered on its own. Row counts and sampling follow the
+    selection; ``built`` (the build time) still describes the whole table, not the selection.
 
     ``ci_partial``: the CI build holds only part of the data (e.g. ``dbt --sample``), so a
     key that exists only in prod was most likely not built, not removed. Those keys are
@@ -391,11 +401,15 @@ def _diff_model(
                 return _counts_only(out, ci_partial)
             return _diff_by_row(run, out, prod, ci, shared, ignored, dialect, max_rows, sample_mod, ci_partial, where)
 
+        prod_base, ci_base = rel(prod), rel(ci)
+        if where:
+            prod_base, ci_base = _by_key(prod, ci, keys, where), _by_key(ci, prod, keys, where)
+            out["rows_prod"], out["rows_ci"] = _count_src(run, prod_base), _count_src(run, ci_base)
         mod = sample_mod if max(out["rows_prod"], out["rows_ci"]) > max_rows else None
         if mod:
             out["sampled"] = {"keep_one_in": mod}
-        prod_src = _source(prod, keys, mod, dialect, where)
-        ci_src = _source(ci, keys, mod, dialect, where)
+        prod_src = _source(prod_base, keys, mod, dialect)
+        ci_src = _source(ci_base, keys, mod, dialect)
 
         if not added_cols and not removed_cols and all(shared.values()) and len(shared) + len(ignored) == len(ci_cols):
             # Cheap check first: identical schema and an equal row-hash sum → identical, skip the join.
@@ -482,6 +496,10 @@ def _diff_model(
         for side, relation in (("prod", prod), ("ci", ci)):
             if where and relation is not None:
                 try:
+                    _count(run, relation)
+                except Exception:  # noqa: BLE001 — the table itself fails, not the filter: keep the real error
+                    break
+                try:
                     _count(run, relation, where)
                 except Exception as exc_side:  # noqa: BLE001 — name the side the filter fails on
                     out["error"] = (f"where filter fails on {side} (a column it uses may be missing there): "
@@ -494,7 +512,7 @@ def _diff_model(
 def diff_model(run: Run, **kwargs: Any) -> dict[str, Any]:
     kwargs["where"] = (kwargs.get("where") or "").strip() or None  # empty or blank = no filter
     out = _diff_model(run, **kwargs)
-    if kwargs["where"] and out["status"] != "error" and out["rows_prod"] == out["rows_ci"] == 0:
+    if kwargs["where"] and out["status"] != "error" and not out["rows_prod"] and out["rows_ci"] == 0:
         out["status"] = "error"
         out["identical_by_hash"] = False
         out["error"] = "where filter matched no rows on either side; nothing was compared"
