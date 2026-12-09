@@ -696,7 +696,8 @@ def _select_reads_parent(toks: list[str], i: int) -> bool:
         return False
     sources: list[str] = []
     depth = 0
-    for t in toks[from_at + 1:]:
+    for k in range(from_at + 1, len(toks)):
+        t = toks[k]
         if t == "(":
             depth += 1
         elif t == ")":
@@ -718,7 +719,14 @@ def _select_reads_parent(toks: list[str], i: int) -> bool:
     in_from = _PARENT in sources
     first = items[0]
     if first[:1] in (["distinct"], ["all"]):
-        items[0] = first[1:]
+        first = items[0] = first[1:]
+        if first[:2] == ["on", "("]:
+            level = 0
+            for n, t in enumerate(first[1:], 1):
+                level += (t == "(") - (t == ")")
+                if level == 0:
+                    items[0] = first[n + 1:]
+                    break
     for item in items:
         if item[:1] == ["*"] and (len(item) == 1 or item[1] in ("exclude", "replace", "except")) and in_from:
             return True

@@ -881,6 +881,8 @@ def test_star_not_taken_from_the_parent_is_not_a_read(sql):
     ("select b.*, a.id from {{ ref('fct') }} a join x b on 1=1", False),
     ("select * from {{ ref('fct') }} qualify row_number() over () = 1", True),
     ("select distinct * exclude (x) from {{ ref('fct') }}", True),
+    ("select distinct on (a, b) * from {{ ref('fct') }} order by a, b", True),
+    ("with c as (select id from {{ ref('fct') }}) select distinct on (a, b) * from c", False),
     ("with a as (select id from {{ ref('fct') }}) select * from final", False),
     ("select fct.amt * 2 as y from {{ ref('fct') }}", False),
     ("select count(*) from {{ ref('fct') }}", False),
