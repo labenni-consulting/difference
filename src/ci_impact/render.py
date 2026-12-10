@@ -108,6 +108,10 @@ def render_page(payload: dict) -> str:
   <main>
     <section id="overview" class="panel active">
       <div id="risk-banner"></div>
+      <div class="card" id="pr-does-card" hidden>
+        <h2>What this PR does</h2>
+        <div id="pr-does-root"></div>
+      </div>
       <div id="ci-exclude-banner" hidden></div>
       <div id="incremental-gate-banner" hidden></div>
       <div class="kpi-row" id="overview-kpis"></div>
@@ -122,7 +126,7 @@ def render_page(payload: dict) -> str:
       </div>
       <div class="card" id="exposures-card" hidden>
         <h2>Power BI / downstream exposures</h2>
-        <p class="section-lead">dbt exposures (reports, dashboards, semantic models) downstream of the changed models — the real blast radius beyond the warehouse.</p>
+        <p class="section-lead">dbt exposures (reports, dashboards, semantic models) downstream of the changed models. With a data diff, only those reading data this PR changed are listed first.</p>
         <div id="exposures-root"></div>
       </div>
       <div class="card" id="removed-card" hidden>

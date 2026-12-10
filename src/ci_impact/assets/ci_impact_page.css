@@ -435,3 +435,7 @@ td a { color: var(--navy); text-decoration: none; } td a:hover { text-decoration
 }
 .ddschema { margin-top: 0.8rem; } .ddschema-lead { margin: 0 0 0.4rem; font-size: 0.9rem; }
 .ddschema-note { font-size: 0.84rem; color: var(--grey); margin: 0.2rem 0; } .ddsub { font-size: 0.75rem; }
+.dot.noise { background: #9a8a6a; } .chip.noise { background: #eceae5; color: #6b5a33; }
+.side-group[data-group="not from this PR"] span { color: #b8a57d; }
+.pr-does { margin: 0.2rem 0 0.6rem; padding-left: 1.1rem; } .pr-does li { margin: 0.2rem 0; }
+@media (prefers-color-scheme: dark) { .chip.noise { background: #3a3426; color: #d8c79c; } }

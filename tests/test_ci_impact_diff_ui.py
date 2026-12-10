@@ -1225,3 +1225,18 @@ def test_columns_section_explains_a_new_column_is_not_compared(page):
 
 def test_rows_changed_kpi_says_new_columns_are_not_counted(page):
     assert "not counted: 1 new column" in page.locator("[data-testid=diff-kpi-schema-note]").inner_text()
+
+
+def test_overview_says_what_the_pr_does_per_edited_model(base_url):
+    with pw.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except Exception as exc:  # noqa: BLE001
+            pytest.skip(f"no chromium for playwright: {exc}")
+        pg = browser.new_page()
+        pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+        pg.goto(f"{base_url}/ci/overview?pr=demo")
+        items = pg.locator("[data-testid=pr-does] li").all_inner_texts()
+        assert any(t.startswith("dim_item") and "is_outlet" in t for t in items)
+        assert "Downstream:" in pg.locator("[data-testid=pr-does-downstream]").inner_text()
+        browser.close()

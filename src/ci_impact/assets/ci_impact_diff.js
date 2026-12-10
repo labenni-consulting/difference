@@ -26,15 +26,17 @@
       const shown = models.filter(m => m.status !== 'identical' || m.dup_keys);
       const quiet = models.filter(m => m.status === 'identical' && !m.dup_keys);
       const byName = Object.fromEntries(models.map(m => [m.model, m]));
-      const tot = key => models.reduce((s, m) => s + (m[key] || 0) * k(m), 0);
+      const noise = models.filter(m => m.cause === 'not_pr');
+      const tot = key => models.filter(m => m.cause !== 'not_pr').reduce((s, m) => s + (m[key] || 0) * k(m), 0);
       const anySampled = models.some(m => k(m) > 1);
       const pre = anySampled ? '≈' : '';
-      sumEl.innerHTML = '<b>' + fmt(models.filter(m => m.status !== 'identical').length) + '</b> of ' + fmt(models.length + skipped.length) + ' models changed · ' +
+      sumEl.innerHTML = '<b>' + fmt(models.filter(m => m.status !== 'identical' && m.cause !== 'not_pr').length) + '</b> of ' + fmt(models.length + skipped.length) + ' models changed by this PR · ' +
         '<span class="c-chg">' + pre + fmt(tot('rows_changed')) + ' rows changed</span> · <span class="c-add">+' + pre + fmt(tot('rows_added')) +
         '</span> · <span class="c-rem">−' + pre + fmt(tot('rows_removed')) + '</span>' +
         (anySampled ? ' <span class="dd-sample" data-testid="diff-sample-note">≈ estimate from a ' + (models.some(m => k(m) > 1 && m.matched_by !== 'row') ? 'key' : 'row') + ' sample</span>' : '') +
         (tot('rows_prod_only') ? ' · <span class="muted" data-testid="diff-prod-only" title="The CI build holds only part of the data: rows that exist only in prod were not compared.">' +
-          pre + fmt(tot('rows_prod_only')) + ' prod rows not in the CI build</span>' : '');
+          pre + fmt(tot('rows_prod_only')) + ' prod rows not in the CI build</span>' : '') +
+        (noise.length ? ' · <span class="muted" data-testid="diff-noise-note">' + noise.length + ' more model' + (noise.length > 1 ? 's differ' : ' differs') + ' only from the partial CI data, not this PR</span>' : '');
       const top = shown.reduce((b, m) => (!b || impact(m) > impact(b) ? m : b), null);
 
       const bar = ddBar;
@@ -294,6 +296,7 @@
 
       function summaryWhyHtml(m) {
         if (m.status === 'identical' && m.origin === 'inherited') return 'Not edited — a parent changed, but this model\'s data did not';
+        if (m.cause === 'not_pr') return '<span class="dd-warn" style="display:block;margin-top:0.3rem" data-testid="diff-not-pr">' + esc(m.cause_note || 'Not from this PR.') + '</span>';
         if (m.origin === 'inherited' && (m.inherited_from || []).length) {
           return 'Not edited — changed because of ' + m.inherited_from.map(p => '<a href="#" class="ddjump" data-model="' + esc(p) + '"><code>' + esc(p) + '</code></a>').join(', ');
         }
