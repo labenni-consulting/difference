@@ -32,6 +32,7 @@ TRANSITIONS_PER_COLUMN = 5
 DEFAULT_MAX_ROWS = 5_000_000  # above this both sides are key-hash sampled
 DEFAULT_SAMPLE_MOD = 20  # keep 1 in N keys when sampling
 MAX_SAME_COLUMNS = 80  # unchanged columns kept per changed sample row (for "show all columns" and search)
+SCHEMA_ROW_LIMIT = 20  # rows in both sides shown with the values of a new or dropped column
 MAX_CELL_COLUMNS = 12 # columns shown per added / removed sample row
 # Repo-wide sentinels (AGENTS.md § Sentinels): a value that *becomes* one of these (or NULL)
 # is a sharper review signal than "value changed".
@@ -487,6 +488,9 @@ def _diff_model(
         for cr in [c for c in col_rows if c["status"] == "changed" and c.get("changed_rows")][:MAX_TRANSITION_COLUMNS]:
             cr["transitions"] = _transitions(run, prod_src, ci_src, keys, shared, cr["name"])
             cr["profile"] = _profile_pair(run, prod_src, ci_src, keys, cr["name"], cr["type_prod"], cr["type_ci"])
+        if (added_cols or removed_cols) and row_limit > 0:
+            out["schema_rows"] = _schema_rows(run, prod_src, ci_src, keys, added_cols, removed_cols,
+                                              min(row_limit, SCHEMA_ROW_LIMIT))
         # A new column has nothing to compare against: show what your build put in it.
         for cr in [c for c in col_rows if c["status"] == "added"][:MAX_TRANSITION_COLUMNS]:
             cr["values"] = _top_values(run, ci_src, cr["name"])
@@ -743,6 +747,33 @@ def _samples(
                 row["same"] = same
             out.append(row)
     return out
+
+
+def _schema_rows(
+    run: Run, prod_src: str, ci_src: str, keys: list[str],
+    added: list[str], removed: list[str], limit: int,
+) -> list[dict[str, Any]]:
+    """Rows both sides have, with what a new column holds in your build and a dropped one held in prod.
+
+    No row "differs" on such a column (the other side has no value), so the changed-row
+    samples never show it; this sample does.
+    """
+    added, removed = added[:MAX_CELL_COLUMNS], removed[:MAX_CELL_COLUMNS]
+    sel = [f"p.{q(k)} as {q('k_' + str(i))}" for i, k in enumerate(keys)]
+    sel += [f"c.{q(c)} as {q('a_' + str(i))}" for i, c in enumerate(added)]
+    sel += [f"p.{q(c)} as {q('r_' + str(i))}" for i, c in enumerate(removed)]
+    order = ", ".join(str(i + 1) for i in range(len(keys)))
+    sql = (f"select {', '.join(sel)} from {prod_src} p join {ci_src} c on {_join(keys)} "
+           f"where p.{q(keys[0])} is not null order by {order} limit {int(limit)}")
+    try:
+        recs = run(sql)
+    except Exception:  # noqa: BLE001 — a missing sample must not hide the diff itself
+        return []
+    return [{
+        "key": " · ".join(str(_jsonable(r[f"k_{i}"])) for i in range(len(keys))),
+        "added": {c: _jsonable(r[f"a_{i}"]) for i, c in enumerate(added)},
+        "removed": {c: _jsonable(r[f"r_{i}"]) for i, c in enumerate(removed)},
+    } for r in recs]
 
 
 def walk(

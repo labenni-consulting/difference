@@ -81,6 +81,27 @@
         return '<tr class="ddrow ' + r.kind + '" data-kind="' + r.kind + '"><td>' + keyCell + '</td>' + hotCells + schemaCells + sameCells + other + '</tr>';
       }
 
+      // A new column has no prod value and a dropped one no value in your build, so no row "differs" on them:
+      // show them on a sample of rows both sides have.
+      function schemaRowsHtml(m, q) {
+        const rs = m.schema_rows || [];
+        if (!rs.length) return '';
+        const added = Object.keys(rs[0].added || {}), removed = Object.keys(rs[0].removed || {});
+        const vis = rs.filter(r => !q || [r.key, ...Object.values(r.added || {}), ...Object.values(r.removed || {})].some(v => String(v).toLowerCase().includes(q)));
+        const names = [...added, ...removed].map(c => '<code>' + esc(c) + '</code>').join(', ');
+        const what = added.length && removed.length ? 'new and dropped columns' : added.length ? (added.length > 1 ? 'new columns' : 'new column') : (removed.length > 1 ? 'dropped columns' : 'dropped column');
+        const clean = !(m.rows_changed || m.rows_added || m.rows_removed);
+        let h = '<div class="ddschema" data-testid="diff-schema-rows"><p class="ddschema-lead">' + (added.length ? 'What your build puts in the ' : 'What prod held in the ') + what + ' ' + names +
+          ' <span class="muted">— prod has no value to compare with' + (removed.length ? ' (or your build, for a dropped column)' : '') + ', so ' + (clean ? 'no row counts as changed. Every other column is equal on these rows.' : 'these show here and not above.') + '</span></p>';
+        h += '<div class="dd-scroll rows"><table class="ddrows"><thead><tr><th>' + esc(m.key || 'key') + '</th>' +
+          added.map(c => '<th><code>' + esc(c) + '</code> <span class="chip new">new column</span></th>').join('') +
+          removed.map(c => '<th><code>' + esc(c) + '</code> <span class="chip red">dropped</span></th>').join('') + '</tr></thead><tbody>' +
+          vis.map(r => '<tr><td><code>' + esc(r.key) + '</code></td>' + added.map(c => '<td><span class="ddnew">' + cellVal(r.added[c]) + '</span></td>').join('') +
+            removed.map(c => '<td><span class="ddold">' + cellVal(r.removed[c]) + '</span></td>').join('') + '</tr>').join('') +
+          (vis.length ? '' : '<tr><td colspan="' + (1 + added.length + removed.length) + '" class="muted">No rows match.</td></tr>') + '</tbody></table></div>';
+        return h + '<p class="muted ddnote">First ' + fmt(rs.length) + ' of ' + fmt((m.rows_same || 0) + (m.rows_changed || 0)) + ' rows in both, by key' + ((m.sampled && m.sampled.keep_one_in) > 1 ? ' (key sample)' : '') + '.</p></div>';
+      }
+
       function rowsHtml(m) {
         const all = m.rows || [];
         const q = state.q.trim().toLowerCase();
@@ -106,15 +127,7 @@
           [['modified', 'show modified columns'], ['all', 'show all columns']].map(([v, l]) =>
             '<label class="ddchip' + (state.cols === v ? ' on' : '') + '"><input type="radio" name="dd-cols" value="' + v + '"' + (state.cols === v ? ' checked' : '') + '> ' + l + '</label>').join('') + '</span>' +
           (state.column ? '<button type="button" class="ddchip on" id="dd-clear-col">' + esc(state.column) + (state.trans ? ' ' + esc(state.trans.label) : '') + ' ✕</button>' : '') + '</div>';
-        if (!all.length) {
-          const only = (m.columns || []).filter(c => c.status === 'added' || c.status === 'removed');
-          if (!(m.rows_changed || m.rows_added || m.rows_removed) && only.length)
-            return h + '<p class="muted" data-testid="diff-rows-schema-only">No row differs on the columns both sides have. ' +
-              only.map(c => '<code>' + esc(c.name) + '</code>').join(', ') + (only.length > 1 ? ' are ' : ' is ') +
-              (only.every(c => c.status === 'added') ? 'new' : only.every(c => c.status === 'removed') ? 'dropped' : 'new or dropped') +
-              ', so there is no prod value to compare' + (only.some(c => (c.values || []).length) ? ' — what your build puts in it is under Columns above.' : '.') + '</p>';
-          return h + '<p class="muted">No sample rows.</p>';
-        }
+        if (!all.length) return h + (schemaRowsHtml(m, q) || '<p class="muted">No sample rows.</p>');
         h += '<div class="dd-scroll rows"><table class="ddrows" data-testid="diff-rows"><thead><tr><th>' + esc(m.key || 'key') + '</th>' +
           cols.map(c => '<th><code>' + esc(c) + '</code>' + (colStatus[c] === 'added' ? ' <span class="chip new">new column</span>' : colStatus[c] === 'removed' ? ' <span class="chip red">dropped</span>' : '') + '</th>').join('') +
           schemaCols.map(c => '<th class="ddschemacol"><code>' + esc(c) + '</code> <span class="chip ' + (colStatus[c] === 'removed' ? 'red">dropped' : 'new">new column') + '</span></th>').join('') + sameCols.map(c => '<th class="ddsamecol"><code>' + esc(c) + '</code></th>').join('') + (withOther ? '<th>other columns</th>' : '') + '</tr></thead><tbody>';
@@ -123,7 +136,7 @@
         h += '</tbody></table></div>';
         const total = (m.rows_changed || 0) + (m.rows_added || 0) + (m.rows_removed || 0);
         if (total > all.length) h += '<p class="muted ddnote">First ' + fmt(all.length) + ' of ' + fmt(total) + ' differing rows, by key.</p>';
-        return h;
+        return h + schemaRowsHtml(m, q);
       }
 
       const num = v => v === null || v === undefined ? '—' : Math.abs(v) >= 1000 ? Math.round(v).toLocaleString('en-US') : String(Math.round(v * 100) / 100);

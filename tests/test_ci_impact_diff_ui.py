@@ -1205,3 +1205,11 @@ def test_sidebar_lists_parents_above_children_with_a_relation_line(page):
     assert rel("agg_sales_daily_group") == ["child of fct_sales_line"]
     depth = lambda m: page.locator(f".sidenode[data-open={m}]").get_attribute("data-depth")
     assert (depth("dim_item"), depth("fct_sales_line"), depth("agg_sales_daily_group")) == ("0", "1", "2")
+
+
+def test_rows_panel_shows_the_new_columns_values_on_rows_both_sides_have(page):
+    box = page.locator("[data-testid=diff-schema-rows]")
+    assert box.count() == 1
+    assert "new column" in box.locator("thead").inner_text()
+    assert box.locator("tbody tr").count() > 0
+    assert not page.errors, page.errors

@@ -1279,3 +1279,10 @@ def test_added_column_lists_its_values_in_the_build(con):
     assert col["status"] == "added"
     assert col["values"] == [{"value": "2", "rows": 3}, {"value": "3", "rows": 2}]
     assert col["profile"]["prod"] is None and col["profile"]["ci"]["sm"] == 12.0
+
+
+def test_new_and_dropped_columns_get_a_sample_of_rows_both_sides_have(con):
+    con.execute("create table prod.sc as select i as id, 'x' as old_c from range(3) r(i)")
+    con.execute("create table ci.sc as select i as id, i * 2 as new_c from range(4) r(i)")
+    r = D.diff_model(runner(con), model="sc", prod=("prod", "sc"), ci=("ci", "sc"), primary_key="id", dialect="duckdb")
+    assert r["schema_rows"] == [{"key": str(i), "added": {"new_c": i * 2}, "removed": {"old_c": "x"}} for i in range(3)]
