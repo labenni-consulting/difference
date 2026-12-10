@@ -861,6 +861,7 @@ def _star_from(sql: str, parent: str, relation_names: tuple[str, ...] = ()) -> b
     parentheses (``extract(year from d)``) or after ``distinct`` is not the select's ``from``.
     Works on raw and compiled (``"db"."s"."x"``) SQL."""
     names = "|".join(re.escape(n) for n in dict.fromkeys((parent, *relation_names)) if n)
+    sql = _unwrap_event_time_filter(sql)
     ref_ = rf"\{{\{{\s*ref\(\s*(?:['\"][^'\"]+['\"]\s*,\s*)?['\"](?:{names})['\"]\s*\)\s*\}}\}}"
     if re.search(rf"star\s*\([^)]*ref\(\s*(?:['\"][^'\"]+['\"]\s*,\s*)?['\"](?:{names})['\"]", sql, re.IGNORECASE):
         return True
@@ -868,6 +869,20 @@ def _star_from(sql: str, parent: str, relation_names: tuple[str, ...] = ()) -> b
     text = _STRIP.sub(lambda m: " " if m.group(0)[0] in "-/" else "''", re.sub(rel_, f" {_PARENT} ", sql, flags=re.IGNORECASE))
     toks = [t.lower() if t[0] != '"' else t for t in re.findall(r'"[^"]*"|\w+|\S', text)]
     return any(_select_reads_parent(toks, i) for i, t in enumerate(toks) if t == "select")
+
+
+# dbt's --sample / microbatch filter wraps a ref to an event_time model as
+# ``(select * from <relation> where <col> >= '…' and <col> < '…') _dbt_et_filter_subq_<name>``.
+# That ``*`` is dbt's, not the model's: read it as the bare relation.
+_ET_FILTER = re.compile(
+    r"\(\s*select\s+\*\s+from\s+((?:\"[^\"]*\"|\w+)(?:\s*\.\s*(?:\"[^\"]*\"|\w+))*)\s+where\s+"
+    r"[\w\".]+\s*[<>]=?\s*'[^']*'(?:\s+and\s+[\w\".]+\s*[<>]=?\s*'[^']*')?\s*\)(?:\s*_dbt_et_filter_subq_\w+)?",
+    re.IGNORECASE,
+)
+
+
+def _unwrap_event_time_filter(sql: str) -> str:
+    return _ET_FILTER.sub(lambda m: m.group(1), sql)
 
 
 def _select_reads_parent(toks: list[str], i: int) -> bool:
