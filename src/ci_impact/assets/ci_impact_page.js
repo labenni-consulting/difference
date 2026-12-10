@@ -162,17 +162,21 @@
           return (depth[n] = up[n].length ? 1 + Math.max(...up[n].map(([p]) => depthOf(p, stack))) : 0);
         };
         ns.forEach(n => depthOf(n));
-        // Hang each model under its deepest in-group ancestor, so it is listed after every one of them.
+        // Name only the closest ancestors: drop one that is already an ancestor of another listed one.
+        const anc = {};
+        const ancOf = n => anc[n] || (anc[n] = new Set(up[n].flatMap(([p]) => [p, ...ancOf(p)])));
+        ns.forEach(n => { try { ancOf(n); } catch (e) { anc[n] = new Set(); } });
+        ns.forEach(n => { up[n] = up[n].filter(([p]) => !up[n].some(([q]) => q !== p && anc[q] && anc[q].has(p))); });
+        // List a model right after the last of its in-group parents, so every parent is above it.
         const kids = {}, roots = [];
-        ns.forEach(n => {
-          if (!up[n].length) return roots.push(n);
-          const main = up[n].reduce((a, b) => (depth[b[0]] > depth[a[0]] ? b : a))[0];
-          (kids[main] = kids[main] || []).push(n);
-        });
+        ns.forEach(n => up[n].length ? up[n].forEach(([p]) => (kids[p] = kids[p] || []).push(n)) : roots.push(n));
         const out = [], placed = new Set();
-        const visit = n => { if (placed.has(n)) return; placed.add(n); out.push(n); (kids[n] || []).forEach(visit); };
+        const visit = n => {
+          if (placed.has(n) || !up[n].every(([p]) => placed.has(p))) return;
+          placed.add(n); out.push(n); (kids[n] || []).forEach(visit);
+        };
         roots.forEach(visit);
-        ns.forEach(visit);
+        ns.forEach(n => { if (!placed.has(n)) { placed.add(n); out.push(n); (kids[n] || []).forEach(visit); } });
         return out.map(n => ({ n, depth: depth[n], up: up[n], hasKids: !!(kids[n] || []).length }));
       }
       const relation = t => {
