@@ -10,6 +10,8 @@ import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .triage import triage
+
 
 def evaluations_root() -> Path:
     return Path(os.environ.get("FINDINGS_ROOT") or Path.home() / ".claude" / "evaluations")
@@ -24,8 +26,6 @@ def differing_rows(m: dict) -> int:
 
 def tldr(payload: dict) -> str:
     """One Dutch line: how many models changed in the data, how many rows, and what could not be compared."""
-    from .triage import triage
-
     payload = triage(copy.deepcopy(payload))  # same verdict as the page
     models = (payload.get("datadiff") or {}).get("models") or []
     names = set(payload.get("modified") or []) | set(payload.get("impact_models") or []) | {m["model"] for m in models}

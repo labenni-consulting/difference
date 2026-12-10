@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .datadiff import SKIP_NO_PARENT_CHANGED, SKIP_PARENT_ONLY_ADDED_COLUMNS
 from .payload import risk_verdict
 
 _VALUE_STATUSES = {"new", "error", "no_key"}
@@ -35,7 +36,8 @@ def has_value_change(m: dict[str, Any]) -> bool:
 
 def only_row_differences(m: dict[str, Any]) -> bool:
     """Differs only in rows or columns it shares, not because it failed to build, is new, or has no usable key."""
-    return has_value_change(m) and m.get("status") not in _VALUE_STATUSES and not m.get("dup_keys")
+    return (has_value_change(m) and m.get("status") not in _VALUE_STATUSES and not m.get("dup_keys")
+            and not any(c.get("status") == "removed" for c in m.get("columns") or []))
 
 
 def is_partial(payload: dict[str, Any]) -> bool:
@@ -103,7 +105,7 @@ def affected_exposures(payload: dict[str, Any]) -> list[dict[str, Any]]:
     # A model the comparison skipped because its parents kept their data is unchanged; one that is
     # missing from the comparison altogether (too big, excluded, not compared) may have changed.
     identical = {s["model"] for s in dd.get("skipped") or []
-                 if s.get("reason") in ("no parent changed", "parent only added columns this model does not read")}
+                 if s.get("reason") in (SKIP_NO_PARENT_CHANGED, SKIP_PARENT_ONLY_ADDED_COLUMNS)}
     breaking = {m["name"] for m in payload.get("models") or []
                 if (m.get("contract_changes") or {}).get("breaking")}
     for x in exposures:

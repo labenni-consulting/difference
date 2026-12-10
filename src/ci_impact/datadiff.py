@@ -26,6 +26,10 @@ from typing import Any
 
 Run = Callable[[str], list[dict[str, Any]]]
 
+# Why a downstream model was skipped; triage reads these to tell "unchanged" from "not compared".
+SKIP_NO_PARENT_CHANGED = "no parent changed"
+SKIP_PARENT_ONLY_ADDED_COLUMNS = "parent only added columns this model does not read"
+
 DEFAULT_ROW_LIMIT = 100  # sample rows per kind (changed / added / removed)
 MAX_TRANSITION_COLUMNS = 8
 TRANSITIONS_PER_COLUMN = 5
@@ -828,8 +832,8 @@ def walk(
         ]
         if m not in modified and not changed_parents:
             unread = [p for p in ps if results.get(p, {}).get("status") == "changed"]
-            reason = ("parent only added columns this model does not read" if unread
-                      else "no parent changed" if ps else "not modified")
+            reason = (SKIP_PARENT_ONLY_ADDED_COLUMNS if unread
+                      else SKIP_NO_PARENT_CHANGED if ps else "not modified")
             entry = {"model": m, "parents": ps, "reason": reason}
             prod_only = [p for p in ps if p in modified and results.get(p, {}).get("rows_prod_only", 0) > 0]
             if prod_only:

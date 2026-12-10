@@ -23,6 +23,15 @@ def test_child_of_a_new_column_only_parent_is_not_from_the_pr():
     assert "part of the data" in dd["models"][1]["cause_note"] and "fct" in dd["models"][1]["cause_note"]
 
 
+def test_child_that_only_loses_a_column_under_a_new_column_only_parent_stays_from_the_pr():
+    dd = {"models": [
+        _m("p", origin="own", columns=[{"name": "x", "status": "added"}]),
+        _m("c", parents=["p"], columns=[{"name": "y", "status": "removed"}]),
+    ]}
+    annotate_causes(dd)
+    assert dd["models"][1]["cause"] == "pr"
+
+
 def test_child_of_a_parent_whose_values_changed_stays_from_the_pr():
     dd = {"models": [_m("fct", origin="own", rows_changed=3), _m("agg", parents=["fct"], rows_changed=5)]}
     annotate_causes(dd)
@@ -86,7 +95,7 @@ def test_exposure_on_a_model_the_diff_did_not_compare_stays_at_risk():
     p = _payload([_m("fct", origin="own", rows_changed=0)],
                  exposures=[{"name": "big", "triggered_by": ["big_model"]}, {"name": "same", "triggered_by": ["quiet"]}],
                  skipped=[{"model": "quiet", "parents": ["fct"], "reason": "no parent changed"}])
-    out = {x["name"]: x["data_changed_by"] for x in triage(p)["exposures"] + [e for e in p["exposures"]]}
+    out = {x["name"]: x["data_changed_by"] for x in triage(p)["exposures"]}
     assert out["big"] == ["big_model"] and out["same"] == []
 
 
@@ -131,7 +140,7 @@ def test_pr_comment_and_index_summary_share_the_page_verdict():
     before = {k: p[k] for k in ("risk", "tests")}
     md = R._markdown_from_payload(p)
     assert "HIGH RISK" not in md and "LOW RISK" in md and "9 failed" not in md
-    assert "risico low" in P.tldr(p) and "0 rijen" in P.tldr(p)
+    assert "risico low" in P.tldr(p) and "0 rijen verschillen" in P.tldr(p)
     assert p["risk"] == before["risk"] and p["tests"]["failed"] == 9  # stored payload untouched
 
 
