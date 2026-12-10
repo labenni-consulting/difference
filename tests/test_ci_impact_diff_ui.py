@@ -1312,8 +1312,11 @@ def test_numeric_column_values_are_formatted_and_text_column_values_are_not():
     cols["artikelgroep_name"]["transitions"] = [{"old": "00123", "new": "12345.6700", "rows": 3}]
     txt = lambda col: _visit(payload, "/ci/diff?pr=demo#dim_item",
                              lambda pg: pg.locator(f"[data-col={col}][data-old]").first.inner_text())
-    assert "12,345.67" in txt("unit_price") and "12,345.88" in txt("unit_price")
+    assert "12,345.6700" in txt("unit_price") and "12,345.8800" in txt("unit_price")
     assert "00123" in txt("artikelgroep_name") and "12345.6700" in txt("artikelgroep_name")
+    cols["unit_price"]["transitions"] = [{"old": "0.0010", "new": "12345678901234567890", "rows": 1}]
+    shown = txt("unit_price")
+    assert "0.0010" in shown and "12,345,678,901,234,567,890" in shown
 
 
 def _yaml_for(values, profile):

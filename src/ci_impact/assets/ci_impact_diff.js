@@ -154,13 +154,14 @@
       }
 
       const num = v => v === null || v === undefined ? '—' : Math.abs(v) >= 1000 ? Math.round(v).toLocaleString('en-US') : String(Math.round(v * 100) / 100);
-      // A value as text: values of numeric columns get thousands separators and at most 2 decimals (numeric arrives as text);
-      // text columns (codes, years, ids) stay as they are, whatever the value looks like.
+      // A value as text: values of numeric columns get thousands separators and keep every decimal (numeric arrives as text,
+      // so no rounding through Number); text columns (codes, years, ids) stay as they are, whatever the value looks like.
       const NUMERIC_TYPE = /^(numeric|decimal|dec|u?(tiny|small|big|huge)?int(eger)?\d*|float\d*|double|real|money|number)\b/i;
       const showVal = (v, type) => {
         if (v === null || v === undefined) return 'NULL';
-        const numeric = typeof v === 'number' || (NUMERIC_TYPE.test(type || '') && /^-?\d+(\.\d+)?$/.test(String(v)));
-        return numeric ? Number(v).toLocaleString('en-US', { maximumFractionDigits: 2 }) : String(v);
+        if (typeof v === 'number') return v.toLocaleString('en-US', { maximumFractionDigits: 2 });
+        const m = NUMERIC_TYPE.test(type || '') && /^(-?)(\d+)(\.\d+)?$/.exec(String(v));
+        return m ? m[1] + m[2].replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (m[3] || '') : String(v);
       };
       // How the column looks on each side, as a small table: only the measures that differ.
       function profileHtml(c) {
