@@ -1,6 +1,6 @@
 """Sort what the impact report found into "your PR did this" and "this is noise".
 
-Runs when the page is rendered, so a payload made by an older engine gets the same
+Runs when the page, the PR comment or the index summary is built (always on a copy, the stored payload stays raw), so a payload made by an older engine gets the same
 verdicts. Three things:
 
 - **cause** per diffed model: a downstream model whose changed parents all kept their
@@ -30,21 +30,35 @@ def has_value_change(m: dict[str, Any]) -> bool:
     if m.get("matched_by") == "row" and m.get("sampled"):
         return True  # key-less on a hash sample: an unsampled change would read as equal
     return bool(m.get("rows_changed") or m.get("rows_added") or m.get("rows_removed")
-                or any(c.get("status") == "changed" for c in m.get("columns") or []))
+                or any(c.get("status") in ("changed", "removed") for c in m.get("columns") or []))
 
 
-def annotate_causes(datadiff: dict[str, Any]) -> None:
+def only_row_differences(m: dict[str, Any]) -> bool:
+    """Differs only in rows or columns it shares, not because it failed to build, is new, or has no usable key."""
+    return has_value_change(m) and m.get("status") not in _VALUE_STATUSES and not m.get("dup_keys")
+
+
+def is_partial(payload: dict[str, Any]) -> bool:
+    """Does the CI build hold only part of the data? One answer for the causes, the checks and the risk."""
+    dd = payload.get("datadiff") or {}
+    return bool(dd.get("ci_partial")) or bool(payload.get("ci_sample")) or any(
+        (m.get("rows_prod_only") or 0) > 0 for m in dd.get("models") or [])
+
+
+def annotate_causes(datadiff: dict[str, Any], partial: bool | None = None) -> None:
     """Set ``cause`` on every diffed model: ``pr`` or ``not_pr`` (with ``cause_note``)."""
     models = datadiff.get("models") or []
     by = {m["model"]: m for m in models}
-    partial = bool(datadiff.get("ci_partial")) or any((m.get("rows_prod_only") or 0) > 0 for m in models)
+    if partial is None:
+        partial = is_partial({"datadiff": datadiff})
+    datadiff["partial"] = partial
     for m in models:  # topological order: parents first
         if m.get("origin") != "inherited":
             m["cause"] = "pr"
             continue
         parents = [by[p] for p in m.get("inherited_from") or [] if p in by]
         from_pr = [p for p in parents if p.get("cause") == "pr" and has_value_change(p)]
-        if parents and not from_pr and has_value_change(m):
+        if parents and not from_pr and only_row_differences(m):
             m["cause"] = "not_pr"
             names = ", ".join(p["model"] for p in parents)
             m["cause_note"] = (
@@ -66,7 +80,7 @@ def classify_tests(tests: dict[str, Any], partial: bool) -> None:
         st = (t.get("status") or "").lower()
         if st in ("pass", "success"):
             kind = "passed"
-        elif st in ("fail", "error", "warn") and partial and _PARTIAL_ONLY.search(t.get("name") or ""):
+        elif st in ("fail", "warn") and partial and _PARTIAL_ONLY.search(t.get("name") or ""):
             kind = "partial_only"
         elif st in ("fail", "error"):
             kind = "failed"
@@ -86,11 +100,16 @@ def affected_exposures(payload: dict[str, Any]) -> list[dict[str, Any]]:
     if not dd.get("enabled"):
         return exposures
     by = {m["model"]: m for m in dd.get("models") or []}
+    # A model the comparison skipped because its parents kept their data is unchanged; one that is
+    # missing from the comparison altogether (too big, excluded, not compared) may have changed.
+    identical = {s["model"] for s in dd.get("skipped") or []
+                 if s.get("reason") in ("no parent changed", "parent only added columns this model does not read")}
     breaking = {m["name"] for m in payload.get("models") or []
                 if (m.get("contract_changes") or {}).get("breaking")}
     for x in exposures:
         hit = [n for n in x.get("triggered_by") or []
-               if n in breaking or (n in by and by[n].get("cause") == "pr" and has_value_change(by[n]))]
+               if n in breaking or (n in by and by[n].get("cause") == "pr" and has_value_change(by[n]))
+               or (n not in by and n not in identical)]
         x["data_changed_by"] = hit
     return [x for x in exposures if x.get("data_changed_by")]
 
@@ -98,10 +117,9 @@ def affected_exposures(payload: dict[str, Any]) -> list[dict[str, Any]]:
 def triage(payload: dict[str, Any]) -> dict[str, Any]:
     """Annotate the payload in place (and return it)."""
     dd = payload.get("datadiff") or {}
+    partial = is_partial(payload)
     if dd.get("enabled"):
-        annotate_causes(dd)
-    partial = bool(dd.get("ci_partial")) or bool(payload.get("ci_sample")) or any(
-        (m.get("rows_prod_only") or 0) > 0 for m in dd.get("models") or [])
+        annotate_causes(dd, partial)
     tests = payload.get("tests") or {}
     classify_tests(tests, partial)
     touched = affected_exposures(payload)

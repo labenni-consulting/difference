@@ -642,20 +642,33 @@ def _transitions(
 _NUMERIC_TYPES = ("int", "bigint", "smallint", "numeric", "decimal", "double", "real", "float", "tinyint", "hugeint")
 
 
+def _profile_exprs(c: str, data_type: str) -> tuple[str, dict[str, str]]:
+    """Profile kind and the aggregate expressions over the quoted column ``c`` for one side."""
+    t = str(data_type).lower()
+    if t.startswith("bool"):
+        return "bool", {"n": "count(*)", "v": f"sum(case when {c} then 1 else 0 end)",
+                        "nul": f"sum(case when {c} is null then 1 else 0 end)"}
+    if t.startswith(_NUMERIC_TYPES):
+        return "number", {"n": "count(*)", "nn": f"count({c})", "sm": f"sum({c})", "av": f"avg({c})",
+                          "mn": f"min({c})", "mx": f"max({c})"}
+    return "text", {"n": "count(*)", "dv": f"count(distinct {c})", "nul": f"sum(case when {c} is null then 1 else 0 end)"}
+
+
+def _profile_row(kind: str, r: dict[str, Any], pre: str = "") -> dict[str, Any]:
+    g = lambda k: r[pre + k]  # noqa: E731
+    if kind == "bool":
+        return {"kind": "bool", "n": int(g("n")), "true": int(g("v") or 0), "nulls": int(g("nul") or 0)}
+    if kind == "number":
+        return {"kind": "number", "n": int(g("n")), "nulls": int(g("n")) - int(g("nn")),
+                **{k: (None if g(k) is None else float(g(k))) for k in ("sm", "av", "mn", "mx")}}
+    return {"kind": "text", "n": int(g("n")), "distinct": int(g("dv")), "nulls": int(g("nul") or 0)}
+
+
 def _profile(run: Run, src: str, col: str, data_type: str) -> dict[str, Any] | None:
     """What the column looks like on one side: share true (bool), sum/avg/min/max (number), distinct (other)."""
-    c, t = q(col), str(data_type).lower()
+    kind, exprs = _profile_exprs(q(col), data_type)
     try:
-        if t.startswith("bool"):
-            r = run(f"select count(*) as n, sum(case when {c} then 1 else 0 end) as v, "
-                    f"sum(case when {c} is null then 1 else 0 end) as nul from {src} s")[0]
-            return {"kind": "bool", "n": int(r["n"]), "true": int(r["v"] or 0), "nulls": int(r["nul"] or 0)}
-        if t.startswith(_NUMERIC_TYPES):
-            r = run(f"select count(*) as n, count({c}) as nn, sum({c}) as sm, avg({c}) as av, min({c}) as mn, max({c}) as mx from {src} s")[0]
-            return {"kind": "number", "n": int(r["n"]), "nulls": int(r["n"]) - int(r["nn"]),
-                    **{k: (None if r[k] is None else float(r[k])) for k in ("sm", "av", "mn", "mx")}}
-        r = run(f"select count(*) as n, count(distinct {c}) as dv, sum(case when {c} is null then 1 else 0 end) as nul from {src} s")[0]
-        return {"kind": "text", "n": int(r["n"]), "distinct": int(r["dv"]), "nulls": int(r["nul"] or 0)}
+        return _profile_row(kind, run(f"select {', '.join(f'{e} as {k}' for k, e in exprs.items())} from {src} s")[0])
     except Exception:  # noqa: BLE001 — a missing profile must not hide the diff itself
         return None
 
@@ -663,11 +676,20 @@ def _profile(run: Run, src: str, col: str, data_type: str) -> dict[str, Any] | N
 def _profile_pair(
     run: Run, prod_src: str, ci_src: str, keys: list[str], col: str, type_prod: str | None, type_ci: str | None,
 ) -> dict[str, Any] | None:
-    """Profile both sides over the rows they share by key, so a CI build that holds part of the data compares like with like."""
-    both = f"from {prod_src} p join {ci_src} c on {_join(keys)} where p.{q(keys[0])} is not null"
-    p = _profile(run, f"(select p.{q(col)} {both})", col, type_prod or "")
-    c = _profile(run, f"(select c.{q(col)} {both})", col, type_ci or "")
-    return {"prod": p, "ci": c, "basis": "matched"} if p and c and p["kind"] == c["kind"] else None
+    """Profile both sides over the rows they share by key, so a CI build that holds part of the data compares like with like.
+
+    One scan of the join serves both sides.
+    """
+    kp, ep = _profile_exprs(f"p.{q(col)}", type_prod or "")
+    kc, ec = _profile_exprs(f"c.{q(col)}", type_ci or "")
+    if kp != kc:
+        return None
+    sel = ", ".join([f"{e} as p_{k}" for k, e in ep.items()] + [f"{e} as c_{k}" for k, e in ec.items()])
+    try:
+        r = run(f"select {sel} from {prod_src} p join {ci_src} c on {_join(keys)} where p.{q(keys[0])} is not null")[0]
+        return {"prod": _profile_row(kp, r, "p_"), "ci": _profile_row(kc, r, "c_"), "basis": "matched"}
+    except Exception:  # noqa: BLE001 — a missing profile must not hide the diff itself
+        return None
 
 
 def _top_values(run: Run, src: str, col: str) -> list[dict[str, Any]]:

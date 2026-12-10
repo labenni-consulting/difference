@@ -171,8 +171,13 @@
         ns.forEach(n => depthOf(n));
         // Name only the closest ancestors: drop one that is already an ancestor of another listed one.
         const anc = {};
-        const ancOf = n => anc[n] || (anc[n] = new Set(up[n].flatMap(([p]) => [p, ...ancOf(p)])));
-        ns.forEach(n => { try { ancOf(n); } catch (e) { anc[n] = new Set(); } });
+        const ancOf = (n, stack = new Set()) => {
+          if (anc[n]) return anc[n];
+          if (stack.has(n)) return new Set();
+          stack.add(n);
+          return (anc[n] = new Set(up[n].flatMap(([p]) => [p, ...ancOf(p, stack)])));
+        };
+        ns.forEach(n => ancOf(n));
         ns.forEach(n => { up[n] = up[n].filter(([p]) => !up[n].some(([q]) => q !== p && anc[q] && anc[q].has(p))); });
         // List a model right after the last of its in-group parents, so every parent is above it.
         const kids = {}, roots = [];
@@ -235,7 +240,7 @@
     const colCount = st => ddModels.filter(m => m.cause !== 'not_pr').reduce((sum, m) => sum + (m.columns || []).filter(c => c.status === st).length, 0);
     const colAdd = ddData.enabled ? colCount('added') : colsAdded, colRem = ddData.enabled ? colCount('removed') : colsRemoved, colChg = colCount('changed');
     renderKpiRow(document.getElementById('overview-kpis'), [
-      { val: changedN + ' / ' + modelNames.length, lbl: 'models changed by this PR' + (ddModels.some(m => m.cause === 'not_pr') ? ' (' + ddModels.filter(m => m.cause === 'not_pr').length + ' more differ from partial CI data)' : '') },
+      { val: changedN + ' / ' + modelNames.length, lbl: 'models changed by this PR' + (ddModels.some(m => m.cause === 'not_pr') ? ' (' + ddModels.filter(m => m.cause === 'not_pr').length + (ddData.partial ? ' more differ from partial CI data)' : ' more differ, not from this PR)') : '') },
       { val: ddData.enabled ? (ddModels.some(m => sampleK(m) > 1) ? '≈' : '') + fmtN(diffRowsTotal) : '—', lbl: 'rows differ' },
       { val: '<span class="cc-add">+' + colAdd + '</span> <span class="cc-rem">−' + colRem + '</span> <span class="cc-chg">~' + colChg + '</span>', lbl: 'columns added / dropped / changed' },
       { val: (data.exposures || []).length, lbl: 'dbt exposures' + ((data.modified || []).some(n => n.startsWith('exp_')) ? ' (export feeds are not tracked)' : '') },
@@ -338,7 +343,7 @@
       const yaml = un.map(u => 'models:\n  - name: ' + u.model + '\n    columns:\n' + u.columns.map(c => {
         const v = vals(u.model, c);
         return '      - name: ' + c + '\n        data_tests:\n          - not_null' +
-          (v.length && v.length <= 10 ? '\n          - accepted_values:\n              values: [' + v.map(x => /^-?\d+(\.\d+)?$/.test(x) ? x : "'" + x + "'").join(', ') + ']' : '');
+          (v.length && v.length <= 10 ? '\n          - accepted_values:\n              values: [' + v.map(x => "'" + String(x).replace(/'/g, "''") + "'").join(', ') + ']' : '');
       }).join('\n')).join('\n');
       const noVals = un.some(u => u.columns.some(c => !vals(u.model, c).length));
       return '<details class="ddsame" data-testid="untested-yaml" open><summary>Suggested checks — paste into the model\'s yml</summary><pre class="diff">' + esc(yaml) + '</pre>' +
@@ -368,7 +373,11 @@
           if (d.rows_changed) bits.push('<span class="c-chg">' + est(d, d.rows_changed) + ' rows changed</span> in ' + c('changed').length + ' column' + (c('changed').length === 1 ? '' : 's'));
           if (d.rows_added) bits.push('<span class="c-add">+' + est(d, d.rows_added) + ' rows</span>');
           if (d.rows_removed) bits.push('<span class="c-rem">−' + est(d, d.rows_removed) + ' rows</span>');
-          if (!d.rows_changed && !d.rows_added && !d.rows_removed) bits.push('every other column equal on ' + est(d, both) + ' rows');
+          if (!d.rows_changed && !d.rows_added && !d.rows_removed) {
+            const typed = c('changed');
+            bits.push(typed.length ? 'type changed on ' + typed.map(x => '<code>' + esc(x.name) + '</code>').join(', ') + ', values equal on ' + est(d, both) + ' rows'
+              : 'every other column equal on ' + est(d, both) + ' rows');
+          }
           what = bits.join(' · ');
         }
         return '<li><a href="' + tabUrl('diff', encodeURIComponent(n)) + '" data-open="' + esc(n) + '"><code>' + esc(n) + '</code></a> — ' + what + '</li>';
@@ -383,7 +392,7 @@
         ? 'The CI build holds event-time data from <b>' + esc(win.start || '…') + '</b> to <b>' + esc(win.end || 'today') + '</b> (dbt <code>--sample</code>); other rows exist only in prod and are not compared. Weekly or monthly totals that reach outside that period differ from prod for that reason alone.'
         : (prodOnly ? 'The CI build holds only part of prod: summed over these models, ' + fmtN(prodOnly) + ' prod rows are not in it and were not compared. The period it covers is not recorded in this report.' : '');
       el.innerHTML = '<ul class="pr-does" data-testid="pr-does">' + edited.map(line).join('') + '</ul><p data-testid="pr-does-downstream">' + downTxt + '</p>' +
-        (winTxt ? '<p class="muted" data-testid="ci-window">' + winTxt + '</p>' : '') + untestedYaml();
+        (winTxt ? '<p class="muted" data-testid="ci-window">' + winTxt + '</p>' : '');
       card.hidden = false;
     })();
 

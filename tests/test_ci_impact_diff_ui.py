@@ -1240,3 +1240,98 @@ def test_overview_says_what_the_pr_does_per_edited_model(base_url):
         assert any(t.startswith("dim_item") and "is_outlet" in t for t in items)
         assert "Downstream:" in pg.locator("[data-testid=pr-does-downstream]").inner_text()
         browser.close()
+
+
+def _visit(payload, path, fn):
+    """Render ``payload``, open ``path`` and call ``fn(page)``; returns what ``fn`` returns."""
+    srv, p, b, pg, url, errors = _removals_page(payload)
+    try:
+        pg.goto(f"{url}{path}")
+        pg.wait_for_selector("nav.tabs")
+        out = fn(pg)
+        assert not errors, errors
+        return out
+    finally:
+        b.close()
+        p.stop()
+        srv.shutdown()
+
+
+def _noise_payload(partial=True):
+    """dim_item only adds a column (rows untouched): everything below it differs without the PR."""
+    payload = demo.build_demo_payload()
+    for m in payload["datadiff"]["models"]:
+        if m["model"] == "dim_item":
+            m.update(rows_changed=0, rows_added=0, rows_removed=0, rows_prod_only=5 if partial else 0)
+            m["columns"] = [c for c in m["columns"] if c["status"] in ("key", "added")]
+            m["rows"] = []
+    payload["datadiff"]["ci_partial"] = partial
+    return payload
+
+
+def test_noise_is_kept_out_of_totals_and_never_opens_first():
+    def look(pg):
+        pg.wait_for_selector("[data-testid=diff-detail]")
+        return (pg.locator("[data-testid=diff-noise-note]").count(), pg.locator("[data-testid=diff-detail]").get_attribute("data-model"),
+                pg.locator("#diff-summary").inner_text())
+    noise, opened, summary = _visit(_noise_payload(), "/ci/diff?pr=demo", look)
+    assert noise == 1 and opened not in ("fct_sales_line", "agg_sales_daily_group")
+    assert "0 rows changed" in summary
+
+
+def test_not_pr_note_is_a_class_not_inline_style():
+    def look(pg):
+        el = pg.locator("[data-testid=diff-not-pr]").first
+        el.wait_for(state="attached")
+        return el.get_attribute("style"), el.get_attribute("class")
+    style, cls = _visit(_noise_payload(), "/ci/diff?pr=demo#fct_sales_line", look)
+    assert style is None and "dd-notpr" in cls
+
+
+def test_overview_noise_kpi_names_partial_data_only_for_a_partial_build():
+    kpi = lambda pg: pg.locator("#overview-kpis .kpi", has_text="models changed").inner_text().lower()
+    assert "partial ci data" in _visit(_noise_payload(True), "/ci/overview?pr=demo", kpi)
+    full = _visit(_noise_payload(False), "/ci/overview?pr=demo", kpi)
+    assert "partial" not in full and "not from this pr" in full
+
+
+def test_text_values_are_shown_as_they_are():
+    payload = demo.build_demo_payload()
+    dim = [m for m in payload["datadiff"]["models"] if m["model"] == "dim_item"][0]
+    col = [c for c in dim["columns"] if c["name"] == "artikelgroep_name"][0]
+    col["transitions"] = [{"old": "00123", "new": "2024", "rows": 3}]
+    txt = _visit(payload, "/ci/diff?pr=demo#dim_item", lambda pg: pg.locator("[data-col=artikelgroep_name][data-old]").first.inner_text())
+    assert "00123" in txt and "2024" in txt and "2,024" not in txt
+
+
+def test_schema_sample_hides_while_a_column_filter_is_on():
+    def look(pg):
+        pg.wait_for_selector("[data-testid=diff-schema-rows]")
+        pg.click(".ddcolrow[data-col=artikelgroep_name]")
+        return pg.locator("[data-testid=diff-schema-rows]").count()
+    assert _visit(demo.build_demo_payload(), "/ci/diff?pr=demo#dim_item", look) == 0
+
+
+def test_suggested_yaml_quotes_every_value_and_appears_once():
+    payload = demo.build_demo_payload()
+    dim = [m for m in payload["datadiff"]["models"] if m["model"] == "dim_item"][0]
+    [c for c in dim["columns"] if c["name"] == "is_outlet"][0]["values"] = [{"value": "O'Brien", "rows": 2}, {"value": "00", "rows": 1}]
+    payload["untested_new_columns"] = [{"model": "dim_item", "columns": ["is_outlet"]}]
+
+    def look(pg):
+        pg.evaluate("document.getElementById('tests-card').open = true")
+        pg.wait_for_selector("[data-testid=untested-yaml]")
+        return pg.locator("[data-testid=untested-yaml]").count(), pg.locator("[data-testid=untested-yaml] pre").first.inner_text()
+    n, yml = _visit(payload, "/ci/overview?pr=demo", look)
+    assert n == 1 and "values: ['O''Brien', '00']" in yml
+
+
+def test_overview_names_a_type_change_when_no_row_changed():
+    payload = demo.build_demo_payload()
+    dim = [m for m in payload["datadiff"]["models"] if m["model"] == "dim_item"][0]
+    dim.update(rows_changed=0, rows_added=0, rows_removed=0)
+    dim["columns"] = [{"name": "item_no", "status": "key", "changed_rows": 0},
+                      {"name": "amt", "status": "changed", "changed_rows": 0, "type_prod": "numeric", "type_ci": "bigint"}]
+    items = _visit(payload, "/ci/overview?pr=demo", lambda pg: pg.locator("[data-testid=pr-does] li").all_inner_texts())
+    line = [t for t in items if t.startswith("dim_item")][0]
+    assert "type changed on amt" in line and "every other column equal" not in line

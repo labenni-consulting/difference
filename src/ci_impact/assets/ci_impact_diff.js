@@ -37,7 +37,8 @@
         (tot('rows_prod_only') ? ' · <span class="muted" data-testid="diff-prod-only" title="The CI build holds only part of the data: rows that exist only in prod were not compared.">' +
           pre + fmt(tot('rows_prod_only')) + ' prod rows not in the CI build</span>' : '') +
         (noise.length ? ' · <span class="muted" data-testid="diff-noise-note">' + noise.length + ' more model' + (noise.length > 1 ? 's differ' : ' differs') + ' only from the partial CI data, not this PR</span>' : '');
-      const top = shown.reduce((b, m) => (!b || impact(m) > impact(b) ? m : b), null);
+      const fromPr = shown.filter(m => m.cause !== 'not_pr');
+      const top = (fromPr.length ? fromPr : shown).reduce((b, m) => (!b || impact(m) > impact(b) ? m : b), null);
 
       const bar = ddBar;
       const same = (a, b) => (a === null || a === undefined ? null : String(a)) === b;
@@ -149,15 +150,14 @@
         h += '</tbody></table></div>';
         const total = (m.rows_changed || 0) + (m.rows_added || 0) + (m.rows_removed || 0);
         if (total > all.length) h += '<p class="muted ddnote">First ' + fmt(all.length) + ' of ' + fmt(total) + ' differing rows, by key.</p>';
-        return h + (schemaRowsHtml(m, q) || schemaNoteHtml(m, false));
+        return h + (state.column ? '' : (schemaRowsHtml(m, q) || schemaNoteHtml(m, false)));
       }
 
       const num = v => v === null || v === undefined ? '—' : Math.abs(v) >= 1000 ? Math.round(v).toLocaleString('en-US') : String(Math.round(v * 100) / 100);
-      // A value as text: numbers get thousands separators and at most 2 decimals, the rest stays as it is.
+      // A value as text: real numbers get thousands separators and at most 2 decimals; text (codes, years, ids) stays as it is.
       const showVal = v => {
         if (v === null || v === undefined) return 'NULL';
-        const n = typeof v === 'number' ? v : (/^-?\d+(\.\d+)?$/.test(String(v)) ? Number(v) : NaN);
-        return isNaN(n) ? String(v) : n.toLocaleString('en-US', { maximumFractionDigits: 2 });
+        return typeof v === 'number' ? v.toLocaleString('en-US', { maximumFractionDigits: 2 }) : String(v);
       };
       // How the column looks on each side, as a small table: only the measures that differ.
       function profileHtml(c) {
@@ -296,7 +296,7 @@
 
       function summaryWhyHtml(m) {
         if (m.status === 'identical' && m.origin === 'inherited') return 'Not edited — a parent changed, but this model\'s data did not';
-        if (m.cause === 'not_pr') return '<span class="dd-warn" style="display:block;margin-top:0.3rem" data-testid="diff-not-pr">' + esc(m.cause_note || 'Not from this PR.') + '</span>';
+        if (m.cause === 'not_pr') return '<span class="dd-warn dd-notpr" data-testid="diff-not-pr">' + esc(m.cause_note || 'Not from this PR.') + '</span>';
         if (m.origin === 'inherited' && (m.inherited_from || []).length) {
           return 'Not edited — changed because of ' + m.inherited_from.map(p => '<a href="#" class="ddjump" data-model="' + esc(p) + '"><code>' + esc(p) + '</code></a>').join(', ');
         }

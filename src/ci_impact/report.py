@@ -11,6 +11,7 @@ Upload report + ci_impact.json to ADLS for the GitHub workflow and preview page.
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import sys
@@ -28,6 +29,7 @@ from .labels import (
     SECTION_TITLES,
 )
 from .payload import build_impact_payload, load_config
+from .triage import triage
 
 
 def _ci_excluded_modified(payload: dict) -> list[str]:
@@ -101,6 +103,7 @@ def _capped_names(
 
 
 def _markdown_from_payload(payload: dict) -> str:
+    payload = triage(copy.deepcopy(payload))  # same verdict as the page; the stored payload stays raw
     cfg = load_config()
     marker = cfg.get("comment_marker", "### 📊 dbt slim-CI impact")
     pr_number = payload["pr_number"]
