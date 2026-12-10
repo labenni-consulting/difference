@@ -342,10 +342,10 @@
       // and a column has no NULLs when the profile counted none. Anything else is left as a comment to check.
       const checks = (m, c) => {
         const col = colOf(m, c), prof = (col.profile || {}).ci || {}, v = vals(m, c), out = [], todo = [];
-        if (prof.nulls === 0) out.push('          - not_null'); else todo.push('          # controleer: not_null (the report does not show 0 NULLs)');
+        if (prof.nulls === 0) out.push('          - not_null'); else todo.push('          # check: not_null (the report does not show 0 NULLs)');
         const q = x => "'" + String(x).replace(/'/g, "''") + "'";
         if (v.length && typeof prof.distinct === 'number' && prof.distinct <= v.length) out.push('          - accepted_values:\n              values: [' + v.map(q).join(', ') + ']');
-        else if (v.length) todo.push('          # controleer: accepted_values (the report lists only the top ' + v.length + ' values, not all): [' + v.map(x => String(x).replace(/\s+/g, ' ')).join(', ') + ']');
+        else if (v.length) todo.push('          # check: accepted_values (the report lists only the top ' + v.length + ' values, not all): [' + v.map(x => String(x).replace(/\s+/g, ' ')).join(', ') + ']');
         return (out.length ? '\n' + out.join('\n') : ' []') + (todo.length ? '\n' + todo.join('\n') : '');
       };
       const yaml = un.map(u => 'models:\n  - name: ' + u.model + '\n    columns:\n' + u.columns.map(c =>

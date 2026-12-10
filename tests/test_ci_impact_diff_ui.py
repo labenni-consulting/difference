@@ -1335,10 +1335,10 @@ def test_suggested_yaml_only_proposes_checks_the_report_proves():
     top5 = [{"value": v, "rows": 1} for v in "abcde"]
     unproven = _yaml_for(top5, {"kind": "text", "n": 9, "distinct": 8, "nulls": 2})
     assert "- not_null" not in unproven and "- accepted_values" not in unproven
-    assert "# controleer: not_null" in unproven and "# controleer: accepted_values" in unproven
+    assert "# check: not_null" in unproven and "# check: accepted_values" in unproven
     assert "data_tests: []" in unproven
     proven = _yaml_for(top5, {"kind": "text", "n": 9, "distinct": 5, "nulls": 0})
-    assert "- not_null" in proven and "values: ['a', 'b', 'c', 'd', 'e']" in proven and "controleer" not in proven
+    assert "- not_null" in proven and "values: ['a', 'b', 'c', 'd', 'e']" in proven and "check" not in proven
 
 
 def test_not_run_checks_are_listed_above_passed_ones():
