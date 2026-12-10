@@ -270,6 +270,9 @@ def test_column_lineage_only_shown_when_fields_changed(page):
     assert page.locator("details#columns").is_visible()
     txt = page.locator("#columns-root [data-model=dim_item]").inner_text()
     assert "added" in txt and "is_outlet" in txt
+    rows = page.locator("#columns-root [data-model=dim_item] > details > table tbody tr").all_inner_texts()
+    assert rows and all("unchanged" not in r for r in rows)  # only changed columns in the table
+    assert not page.locator("#columns-root [data-model=dim_item] [data-testid=lineage-unchanged]").evaluate("e => e.open")
 
 
 def test_disabled_block_shows_reason(base_url):
@@ -517,9 +520,11 @@ def test_model_without_column_code_falls_back_to_its_sql(base_url):
 
 
 def test_column_profile_shows_net_effect_of_the_change(page):
-    prof = page.locator("[data-testid=diff-profile]").all_inner_texts()
-    assert any("sum 47,340" in t and "47,802" in t for t in prof)  # unit_price prod → yours
-    assert any("NULL 0" in t and "6" in t for t in prof)
+    rows = [[td.inner_text() for td in tr.locator("td").all()] for tr in page.locator("[data-testid=diff-profile] tbody tr").all()]
+    sums = [r for r in rows if r[0] == "sum"]
+    # unit_price on the rows both sides have: prod → yours, with the change and its share.
+    assert sums and sums[0][1:] == ["47,023", "46,903", "−119.7 (−0.3%)"]
+    assert ["NULL", "0", "6"] == [r for r in rows if r[0] == "NULL"][0][:3]
 
 
 def test_build_times_and_drift_warning_are_visible(page):
@@ -1194,3 +1199,209 @@ def test_overview_rows_differ_kpi_counts_larger_side_for_row_matched(base_url):
     finally:
         srv.shutdown()
     assert "1,000" in kpi and "2,000" not in kpi
+
+
+def test_sidebar_lists_parents_above_children_with_a_relation_line(page):
+    rel = lambda m: page.locator(f".sidenode[data-open={m}] [data-testid=side-rel]").all_inner_texts()
+    assert rel("dim_item") == ["parent"]
+    assert rel("fct_sales_line") == ["child of dim_item"]
+    assert rel("agg_sales_daily_group") == ["child of fct_sales_line"]
+    depth = lambda m: page.locator(f".sidenode[data-open={m}]").get_attribute("data-depth")
+    assert (depth("dim_item"), depth("fct_sales_line"), depth("agg_sales_daily_group")) == ("0", "1", "2")
+
+
+def test_rows_panel_shows_the_new_columns_values_on_rows_both_sides_have(page):
+    box = page.locator("[data-testid=diff-schema-rows]")
+    assert box.count() == 1
+    assert "new column" in box.locator("thead").inner_text()
+    assert box.locator("tbody tr").count() > 0
+    assert not page.errors, page.errors
+
+
+def test_columns_section_explains_a_new_column_is_not_compared(page):
+    note = page.locator("[data-testid=diff-col-schema-note]").first.inner_text()
+    assert "nothing to compare" in note and "under Rows below" in note
+
+
+def test_rows_changed_kpi_says_new_columns_are_not_counted(page):
+    assert "not counted: 1 new column" in page.locator("[data-testid=diff-kpi-schema-note]").inner_text()
+
+
+def test_overview_says_what_the_pr_does_per_edited_model(base_url):
+    with pw.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except Exception as exc:  # noqa: BLE001
+            pytest.skip(f"no chromium for playwright: {exc}")
+        pg = browser.new_page()
+        pg.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
+        pg.goto(f"{base_url}/ci/overview?pr=demo")
+        items = pg.locator("[data-testid=pr-does] li").all_inner_texts()
+        assert any(t.startswith("dim_item") and "is_outlet" in t for t in items)
+        assert "Downstream:" in pg.locator("[data-testid=pr-does-downstream]").inner_text()
+        browser.close()
+
+
+def _visit(payload, path, fn):
+    """Render ``payload``, open ``path`` and call ``fn(page)``; returns what ``fn`` returns."""
+    srv, p, b, pg, url, errors = _removals_page(payload)
+    try:
+        pg.goto(f"{url}{path}")
+        pg.wait_for_selector("nav.tabs")
+        out = fn(pg)
+        assert not errors, errors
+        return out
+    finally:
+        b.close()
+        p.stop()
+        srv.shutdown()
+
+
+def _noise_payload(partial=True):
+    """dim_item only adds a column (rows untouched): everything below it differs without the PR."""
+    payload = demo.build_demo_payload()
+    for m in payload["datadiff"]["models"]:
+        if m["model"] == "dim_item":
+            m.update(rows_changed=0, rows_added=0, rows_removed=0, rows_prod_only=5 if partial else 0)
+            m["columns"] = [c for c in m["columns"] if c["status"] in ("key", "added")]
+            m["rows"] = []
+    payload["datadiff"]["ci_partial"] = partial
+    return payload
+
+
+def test_noise_is_kept_out_of_totals_and_never_opens_first():
+    def look(pg):
+        pg.wait_for_selector("[data-testid=diff-detail]")
+        return (pg.locator("[data-testid=diff-noise-note]").count(), pg.locator("[data-testid=diff-detail]").get_attribute("data-model"),
+                pg.locator("#diff-summary").inner_text())
+    noise, opened, summary = _visit(_noise_payload(), "/ci/diff?pr=demo", look)
+    assert noise == 1 and opened not in ("fct_sales_line", "agg_sales_daily_group")
+    assert "0 rows changed" in summary
+
+
+def test_not_pr_note_is_a_class_not_inline_style():
+    def look(pg):
+        el = pg.locator("[data-testid=diff-not-pr]").first
+        el.wait_for(state="attached")
+        return el.get_attribute("style"), el.get_attribute("class")
+    style, cls = _visit(_noise_payload(), "/ci/diff?pr=demo#fct_sales_line", look)
+    assert style is None and "dd-notpr" in cls
+
+
+def test_overview_noise_kpi_names_partial_data_only_for_a_partial_build():
+    kpi = lambda pg: pg.locator("#overview-kpis .kpi", has_text="models changed").inner_text().lower()
+    assert "partial ci data" in _visit(_noise_payload(True), "/ci/overview?pr=demo", kpi)
+    full = _visit(_noise_payload(False), "/ci/overview?pr=demo", kpi)
+    assert "partial" not in full and "not from this pr" in full
+
+
+def test_text_values_are_shown_as_they_are():
+    payload = demo.build_demo_payload()
+    dim = [m for m in payload["datadiff"]["models"] if m["model"] == "dim_item"][0]
+    col = [c for c in dim["columns"] if c["name"] == "artikelgroep_name"][0]
+    col["transitions"] = [{"old": "00123", "new": "2024", "rows": 3}]
+    txt = _visit(payload, "/ci/diff?pr=demo#dim_item", lambda pg: pg.locator("[data-col=artikelgroep_name][data-old]").first.inner_text())
+    assert "00123" in txt and "2024" in txt and "2,024" not in txt
+
+
+def test_numeric_column_values_are_formatted_and_text_column_values_are_not():
+    payload = demo.build_demo_payload()
+    dim = [m for m in payload["datadiff"]["models"] if m["model"] == "dim_item"][0]
+    cols = {c["name"]: c for c in dim["columns"]}
+    cols["unit_price"]["transitions"] = [{"old": "12345.6700", "new": "12345.8800", "rows": 3}]
+    cols["artikelgroep_name"]["transitions"] = [{"old": "00123", "new": "12345.6700", "rows": 3}]
+    txt = lambda col: _visit(payload, "/ci/diff?pr=demo#dim_item",
+                             lambda pg: pg.locator(f"[data-col={col}][data-old]").first.inner_text())
+    assert "12,345.6700" in txt("unit_price") and "12,345.8800" in txt("unit_price")
+    assert "00123" in txt("artikelgroep_name") and "12345.6700" in txt("artikelgroep_name")
+    cols["unit_price"]["transitions"] = [{"old": "0.0010", "new": "12345678901234567890", "rows": 1}]
+    shown = txt("unit_price")
+    assert "0.0010" in shown and "12,345,678,901,234,567,890" in shown
+
+
+def _yaml_for(values, profile):
+    payload = demo.build_demo_payload()
+    dim = [m for m in payload["datadiff"]["models"] if m["model"] == "dim_item"][0]
+    col = [c for c in dim["columns"] if c["name"] == "is_outlet"][0]
+    col["values"] = values
+    col["profile"] = {"prod": None, "ci": profile}
+    payload["untested_new_columns"] = [{"model": "dim_item", "columns": ["is_outlet"]}]
+
+    def look(pg):
+        pg.evaluate("document.getElementById('tests-card').open = true")
+        pg.wait_for_selector("[data-testid=untested-yaml]")
+        return pg.locator("[data-testid=untested-yaml] pre").first.inner_text()
+    return _visit(payload, "/ci/overview?pr=demo", look)
+
+
+def test_suggested_yaml_only_proposes_checks_the_report_proves():
+    top5 = [{"value": v, "rows": 1} for v in "abcde"]
+    unproven = _yaml_for(top5, {"kind": "text", "n": 9, "distinct": 8, "nulls": 2})
+    assert "- not_null" not in unproven and "- accepted_values" not in unproven
+    assert "# check: not_null" in unproven and "# check: accepted_values" in unproven
+    assert "data_tests: []" in unproven
+    proven = _yaml_for(top5, {"kind": "text", "n": 9, "distinct": 5, "nulls": 0})
+    assert "- not_null" in proven and "values: ['a', 'b', 'c', 'd', 'e']" in proven and "check" not in proven
+
+
+def test_not_run_checks_are_listed_above_passed_ones():
+    payload = demo.build_demo_payload()
+    payload["tests"] = {"total": 3, "have_status": True, "passed": 2, "failed": 0, "not_run": 1, "tests": [
+        {"name": "t_pass", "models": ["dim_item"], "status": "pass", "bucket": "passed"},
+        {"name": "t_other_pass", "models": ["dim_item"], "status": "pass", "bucket": "passed"},
+        {"name": "t_never", "models": ["dim_item"], "status": None, "bucket": "not_run"}]}
+    def look(pg):
+        pg.evaluate("document.getElementById('tests-card').open = true")
+        return pg.locator("#tests-root tbody tr td:first-child").all_inner_texts()
+    assert _visit(payload, "/ci/overview?pr=demo", look)[0] == "t_never"
+
+
+def test_ci_window_text_says_the_end_day_is_not_included():
+    payload = demo.build_demo_payload()
+    payload["ci_sample"] = {"start": "2026-11-01", "end": "2026-12-01"}
+    txt = _visit(payload, "/ci/overview?pr=demo", lambda pg: pg.locator("[data-testid=ci-window]").inner_text())
+    assert "from 2026-11-01 up to, not including, 2026-12-01" in txt
+
+
+def test_schema_sample_hides_while_a_column_filter_is_on():
+    def look(pg):
+        pg.wait_for_selector("[data-testid=diff-schema-rows]")
+        pg.click(".ddcolrow[data-col=artikelgroep_name]")
+        return pg.locator("[data-testid=diff-schema-rows]").count()
+    assert _visit(demo.build_demo_payload(), "/ci/diff?pr=demo#dim_item", look) == 0
+
+
+def test_suggested_yaml_quotes_every_value_and_appears_once():
+    payload = demo.build_demo_payload()
+    dim = [m for m in payload["datadiff"]["models"] if m["model"] == "dim_item"][0]
+    outlet = [c for c in dim["columns"] if c["name"] == "is_outlet"][0]
+    outlet["values"] = [{"value": "O'Brien", "rows": 2}, {"value": "00", "rows": 1}]
+    outlet["profile"] = {"prod": None, "ci": {"kind": "text", "n": 3, "distinct": 2, "nulls": 0}}
+    payload["untested_new_columns"] = [{"model": "dim_item", "columns": ["is_outlet"]}]
+
+    def look(pg):
+        pg.evaluate("document.getElementById('tests-card').open = true")
+        pg.wait_for_selector("[data-testid=untested-yaml]")
+        return pg.locator("[data-testid=untested-yaml]").count(), pg.locator("[data-testid=untested-yaml] pre").first.inner_text()
+    n, yml = _visit(payload, "/ci/overview?pr=demo", look)
+    assert n == 1 and "values: ['O''Brien', '00']" in yml
+
+
+def test_overview_names_a_type_change_when_no_row_changed():
+    payload = demo.build_demo_payload()
+    dim = [m for m in payload["datadiff"]["models"] if m["model"] == "dim_item"][0]
+    dim.update(rows_changed=0, rows_added=0, rows_removed=0)
+    dim["columns"] = [{"name": "item_no", "status": "key", "changed_rows": 0},
+                      {"name": "amt", "status": "changed", "changed_rows": 0, "type_prod": "numeric", "type_ci": "bigint"}]
+    items = _visit(payload, "/ci/overview?pr=demo", lambda pg: pg.locator("[data-testid=pr-does] li").all_inner_texts())
+    line = [t for t in items if t.startswith("dim_item")][0]
+    assert "type changed on amt" in line and "every other column equal" not in line
+
+
+def test_sidebar_relation_gives_each_parent_its_own_distance():
+    payload = demo.build_demo_payload()
+    payload["model_edges"] += [{"from": "mart_item_outlet", "to": "int_bridge"},
+                               {"from": "int_bridge", "to": "agg_sales_daily_group"}]
+    rel = _visit(payload, "/ci/overview?pr=demo", lambda pg: pg.locator(
+        ".sidenode[data-open=agg_sales_daily_group] [data-testid=side-rel]").all_inner_texts())
+    assert rel == ["child of mart_item_outlet (via 1 model), fct_sales_line"]

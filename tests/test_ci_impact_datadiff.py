@@ -789,8 +789,9 @@ def test_changed_column_carries_a_before_after_profile(con):
                      ci=("ci", "dim_item"), primary_key="item_no", dialect="duckdb")
     cols = {c["name"]: c for c in r["columns"]}
     prof = cols["color"]["profile"]
-    assert prof["prod"] == {"kind": "text", "n": 4, "distinct": 3, "nulls": 0}
-    assert prof["ci"]["distinct"] == 3 and prof["ci"]["n"] == 4
+    # Profiled over the rows both sides share by key: the row only one side has is left out.
+    assert prof["prod"]["n"] == prof["ci"]["n"] == r["rows_same"] + r["rows_changed"]
+    assert prof["basis"] == "matched"
     assert "profile" not in cols["price"]
 
 
@@ -1259,3 +1260,43 @@ def test_where_matching_nothing_on_new_model_is_an_error(con):
     r = D.diff_model(runner(con), model="dim_item", prod=None, ci=("ci", "dim_item"),
                      primary_key="item_no", dialect="duckdb", where="item_no > 99")
     assert r["status"] == "error" and "matched no rows" in r["error"]
+
+
+def test_profile_compares_only_rows_both_sides_have(con):
+    # CI holds 2 of prod's 10 rows (a partial build): sums must cover those 2 rows on both sides.
+    con.execute("create table prod.part as select i as id, i * 10.0 as amt from range(10) r(i)")
+    con.execute("create table ci.part as select i as id, i * 10.0 + 1 as amt from range(2) r(i)")
+    r = D.diff_model(runner(con), model="part", prod=("prod", "part"), ci=("ci", "part"), primary_key="id", dialect="duckdb")
+    prof = {c["name"]: c for c in r["columns"]}["amt"]["profile"]
+    assert (prof["prod"]["n"], prof["prod"]["sm"], prof["ci"]["sm"]) == (2, 10.0, 12.0)
+
+
+def test_added_column_lists_its_values_in_the_build(con):
+    con.execute("create table prod.nc as select i as id from range(5) r(i)")
+    con.execute("create table ci.nc as select i as id, case when i < 3 then 2 else 3 end as doc_type from range(5) r(i)")
+    r = D.diff_model(runner(con), model="nc", prod=("prod", "nc"), ci=("ci", "nc"), primary_key="id", dialect="duckdb")
+    col = {c["name"]: c for c in r["columns"]}["doc_type"]
+    assert col["status"] == "added"
+    assert col["values"] == [{"value": "2", "rows": 3}, {"value": "3", "rows": 2}]
+    assert col["profile"]["prod"] is None and col["profile"]["ci"]["sm"] == 12.0
+
+
+def test_new_and_dropped_columns_get_a_sample_of_rows_both_sides_have(con):
+    con.execute("create table prod.sc as select i as id, 'x' as old_c from range(3) r(i)")
+    con.execute("create table ci.sc as select i as id, i * 2 as new_c from range(4) r(i)")
+    r = D.diff_model(runner(con), model="sc", prod=("prod", "sc"), ci=("ci", "sc"), primary_key="id", dialect="duckdb")
+    assert r["schema_rows"] == [{"key": str(i), "added": {"new_c": i * 2}, "removed": {"old_c": "x"}} for i in range(3)]
+
+
+def test_dbt_event_time_filter_is_not_a_star_read():
+    # dbt --sample wraps the ref; the child still names its own columns.
+    compiled = ("select document_no, sum(amt) from (select * from \"ci\".\"marts\".\"fct_sales_txn_line\" "
+                "where posting_date >= '2026-11-01 00:00:00+00:00' and posting_date < '2026-12-10 00:00:00+00:00') "
+                "_dbt_et_filter_subq_fct_sales_txn_line group by 1")
+    assert not D._star_from(compiled, "fct_sales_txn_line")
+    duck = "select a from (select * from ci.marts.fct_sales_txn_line where posting_date >= '2026-11-01') t"
+    assert not D._star_from(duck, "fct_sales_txn_line")
+    reads = D.column_reads({}, {"agg": [compiled]})("agg", "fct_sales_txn_line")
+    assert reads is not None and "xprt_document_type" not in reads
+    # A real star read is still caught.
+    assert D._star_from("select * from (select * from x.fct_sales_txn_line where d >= '2026-01-01') s, x.fct_sales_txn_line", "fct_sales_txn_line")

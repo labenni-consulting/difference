@@ -108,8 +108,15 @@
         if (d.status === 'new') return { cls: 'new', label: 'new' };
         if (d.status === 'identical') return { cls: 'identical', label: 'identical' };
         const rows = ddRows(d);
+        // Differs, but none of its changed parents passed a change on: partial CI data, not the PR.
+        if (d.cause === 'not_pr') return { cls: 'noise', label: (rows ? (sampleK(d) > 1 ? '≈' : '') + fmtN(rows) + ' rows' : 'differs') + ' · not from this PR' };
         if (d.status === 'no_key' && !rows) return { cls: 'changed', label: 'no key' };
-        return { cls: 'changed', label: rows ? (sampleK(d) > 1 ? '≈' : '') + fmtN(rows) + ' rows' : 'schema change' };
+        if (rows) return { cls: 'changed', label: (sampleK(d) > 1 ? '≈' : '') + fmtN(rows) + ' rows' };
+        // No row differs: say which schema change it was, so "0 rows" does not read as "nothing happened".
+        const cols = d.columns || [], nAdd = cols.filter(c => c.status === 'added').length, nRem = cols.filter(c => c.status === 'removed').length;
+        const typed = cols.some(c => c.status === 'changed');
+        const bits = [nAdd ? (nAdd > 1 ? nAdd + ' new columns' : 'new column') : '', nRem ? (nRem > 1 ? nRem + ' dropped columns' : 'dropped column') : ''].filter(Boolean);
+        return { cls: 'changed', label: bits.length && !typed ? bits.join(', ') + ', rows equal' : 'schema change' };
       }
       const sk = ddSkipBy[n];
       if (sk) {
@@ -134,22 +141,80 @@
       const walk = Object.keys(ddBy);  // data-diff order: edited models first, then what they feed
       const list = [...walk, ...[...names].filter(n => !ddBy[n]).sort((a, b) => (modified.has(b) - modified.has(a)) || a.localeCompare(b))];
       const link = !!ddData.enabled;
-      const node = n => {
+      // Lineage inside a group: each model's nearest ancestors in the same group, found through models of other groups.
+      const parentsOf = {};
+      (data.model_edges || []).forEach(e => (parentsOf[e.to] = parentsOf[e.to] || []).push(e.from));
+      function groupTree(ns) {
+        const inGroup = new Set(ns), pos = Object.fromEntries(ns.map((n, i) => [n, i]));
+        const up = {}, depth = {};
+        ns.forEach(n => {
+          const found = new Map(), seen = new Set([n]);
+          let frontier = (parentsOf[n] || []).map(p => [p, 0]);
+          while (frontier.length) {
+            const next = [];
+            frontier.forEach(([p, hops]) => {
+              if (seen.has(p)) return;
+              seen.add(p);
+              if (inGroup.has(p)) { if (!found.has(p)) found.set(p, hops); }
+              else (parentsOf[p] || []).forEach(q => next.push([q, hops + 1]));
+            });
+            frontier = next;
+          }
+          up[n] = [...found].sort((a, b) => pos[a[0]] - pos[b[0]]);
+        });
+        const depthOf = (n, stack = new Set()) => {
+          if (depth[n] !== undefined) return depth[n];
+          if (stack.has(n)) return 0;
+          stack.add(n);
+          return (depth[n] = up[n].length ? 1 + Math.max(...up[n].map(([p]) => depthOf(p, stack))) : 0);
+        };
+        ns.forEach(n => depthOf(n));
+        // Name only the closest ancestors: drop one that is already an ancestor of another listed one.
+        const anc = {};
+        const ancOf = (n, stack = new Set()) => {
+          if (anc[n]) return anc[n];
+          if (stack.has(n)) return new Set();
+          stack.add(n);
+          return (anc[n] = new Set(up[n].flatMap(([p]) => [p, ...ancOf(p, stack)])));
+        };
+        ns.forEach(n => ancOf(n));
+        ns.forEach(n => { up[n] = up[n].filter(([p]) => !up[n].some(([q]) => q !== p && anc[q] && anc[q].has(p))); });
+        // List a model right after the last of its in-group parents, so every parent is above it.
+        const kids = {}, roots = [];
+        ns.forEach(n => up[n].length ? up[n].forEach(([p]) => (kids[p] = kids[p] || []).push(n)) : roots.push(n));
+        const out = [], placed = new Set();
+        const visit = n => {
+          if (placed.has(n) || !up[n].every(([p]) => placed.has(p))) return;
+          placed.add(n); out.push(n); (kids[n] || []).forEach(visit);
+        };
+        roots.forEach(visit);
+        ns.forEach(n => { if (!placed.has(n)) { placed.add(n); out.push(n); (kids[n] || []).forEach(visit); } });
+        return out.map(n => ({ n, depth: depth[n], up: up[n], hasKids: !!(kids[n] || []).length }));
+      }
+      const relation = t => {
+        if (!t.up.length) return t.hasKids ? 'parent' : '';
+        // Each parent with its own distance: models outside the list between it and this one.
+        return 'child of ' + t.up.map(([p, h]) => p + (h ? ' (via ' + h + (h === 1 ? ' model' : ' models') + ')' : '')).join(', ');
+      };
+      const node = (n, t) => {
         const st = modelState(n);
-        const inner = '<i class="dot ' + st.cls + '"></i><span><code>' + esc(n).replace(/_/g, '_<wbr>') + '</code><small>' + (ddBy[n] && ddBy[n].dup_keys ? '⚠ ' : '') + esc(st.label) + (modified.has(n) ? ' · edited' : '') + '</small></span>';
-        return link ? '<a class="sidenode" href="' + tabUrl('diff', encodeURIComponent(n)) + '" data-open="' + esc(n) + '">' + inner + '</a>'
-          : '<div class="sidenode">' + inner + '</div>';
+        const rel = t ? relation(t) : '';
+        const inner = '<i class="dot ' + st.cls + '"></i><span><code>' + esc(n).replace(/_/g, '_<wbr>') + '</code><small>' + (ddBy[n] && ddBy[n].dup_keys ? '⚠ ' : '') + esc(st.label) + (modified.has(n) ? ' · edited' : '') + '</small>' +
+          (rel ? '<small class="side-rel" data-testid="side-rel">' + esc(rel).replace(/_/g, '_<wbr>') + '</small>' : '') + '</span>';
+        const attrs = ' data-depth="' + (t ? Math.min(t.depth, 3) : 0) + '"';
+        return link ? '<a class="sidenode"' + attrs + ' href="' + tabUrl('diff', encodeURIComponent(n)) + '" data-open="' + esc(n) + '">' + inner + '</a>'
+          : '<div class="sidenode"' + attrs + '>' + inner + '</div>';
       };
       // Three groups by what the data diff found; models it did not compare get a fourth only when there are any.
-      const groupOf = n => ({ changed: 'changed', new: 'changed', error: 'not built', identical: 'identical', skipped: 'identical' }[modelState(n).cls] || 'not compared');
+      const groupOf = n => ({ changed: 'changed', new: 'changed', noise: 'not from this PR', error: 'not built', identical: 'identical', skipped: 'identical' }[modelState(n).cls] || 'not compared');
       // Models the PR deletes or switches off: no table on the CI side, so no data diff to open.
       const gone = data.removed_models || [];
       const goneNode = r => '<div class="sidenode" data-removed="' + esc(r.name) + '"><i class="dot removed"></i><span><code>' + esc(r.name).replace(/_/g, '_<wbr>') +
         '</code><small>' + (r.now_disabled ? 'switched off' : r.was_disabled ? 'deleted · was already switched off' : 'deleted') + '</small></span></div>';
       const goneHtml = gone.length ? '<div class="side-group" data-group="removed"><span>removed</span><b>' + gone.length + '</b></div>' + gone.map(goneNode).join('') : '';
-      el.innerHTML = (['changed', 'identical', 'not built', 'not compared'].map(g => {
+      el.innerHTML = (['changed', 'not from this PR', 'identical', 'not built', 'not compared'].map(g => {
         const ns = list.filter(n => groupOf(n) === g);
-        return ns.length ? '<div class="side-group" data-group="' + g + '"><span>' + g + '</span><b>' + ns.length + '</b></div>' + ns.map(node).join('') : '';
+        return ns.length ? '<div class="side-group" data-group="' + g + '"><span>' + g + '</span><b>' + ns.length + '</b></div>' + groupTree(ns).map(t => node(t.n, t)).join('') : '';
       }).join('') + goneHtml) || '<p class="muted" style="padding:0 0.7rem">No models.</p>';
     })();
     window.ciMarkSelected = name => document.querySelectorAll('#diff-tree .sidenode').forEach(a => a.classList.toggle('sel', a.dataset.open === name));
@@ -164,17 +229,18 @@
 
     const testInfo = data.tests || { total: 0, have_status: false };
     const testKpi = testInfo.have_status
-      ? { val: (testInfo.passed ?? 0) + '/' + testInfo.total, lbl: 'checks passing' }
+      ? { val: testInfo.failed ? '<span class="fail-text">' + testInfo.failed + ' failed</span>' : (testInfo.passed ?? 0) + '/' + testInfo.total,
+          lbl: testInfo.failed ? 'checks' : 'checks passing' + (testInfo.warn || testInfo.not_run ? ' · ' + [testInfo.warn ? testInfo.warn + ' warn' : '', testInfo.not_run ? testInfo.not_run + ' not run' : ''].filter(Boolean).join(', ') : '') }
       : { val: testInfo.total || '—', lbl: 'checks covering' };
 
     const ddModels = ddData.models || [];
     const modelNames = [...new Set([...(data.modified || []), ...(data.impact_models || []), ...ddModels.map(m => m.model)])];
     const changedN = modelNames.filter(n => modelState(n).cls === 'changed').length;
-    const diffRowsTotal = ddModels.reduce((sum, m) => sum + ddRows(m), 0);
-    const colCount = st => ddModels.reduce((sum, m) => sum + (m.columns || []).filter(c => c.status === st).length, 0);
+    const diffRowsTotal = ddModels.filter(m => m.cause !== 'not_pr').reduce((sum, m) => sum + ddRows(m), 0);
+    const colCount = st => ddModels.filter(m => m.cause !== 'not_pr').reduce((sum, m) => sum + (m.columns || []).filter(c => c.status === st).length, 0);
     const colAdd = ddData.enabled ? colCount('added') : colsAdded, colRem = ddData.enabled ? colCount('removed') : colsRemoved, colChg = colCount('changed');
     renderKpiRow(document.getElementById('overview-kpis'), [
-      { val: changedN + ' / ' + modelNames.length, lbl: 'models with data changes' },
+      { val: changedN + ' / ' + modelNames.length, lbl: 'models changed by this PR' + (ddModels.some(m => m.cause === 'not_pr') ? ' (' + ddModels.filter(m => m.cause === 'not_pr').length + (ddData.partial ? ' more differ from partial CI data)' : ' more differ, not from this PR)') : '') },
       { val: ddData.enabled ? (ddModels.some(m => sampleK(m) > 1) ? '≈' : '') + fmtN(diffRowsTotal) : '—', lbl: 'rows differ' },
       { val: '<span class="cc-add">+' + colAdd + '</span> <span class="cc-rem">−' + colRem + '</span> <span class="cc-chg">~' + colChg + '</span>', lbl: 'columns added / dropped / changed' },
       { val: (data.exposures || []).length, lbl: 'dbt exposures' + ((data.modified || []).some(n => n.startsWith('exp_')) ? ' (export feeds are not tracked)' : '') },
@@ -223,19 +289,25 @@
     const untested = data.untested_new_columns || [];
     if (untested.length) {
       const cols = untested.map(u => u.columns.map(c => '<code>' + u.model + '.' + c + '</code>').join(', ')).join(', ');
-      testsHtml += '<p class="fail-text"><span class="badge badge-del">no check</span> New column(s) added without a check: ' + cols + '</p>';
+      testsHtml += '<p class="fail-text"><span class="badge badge-del">no check</span> New column(s) added without a check: ' + cols + '</p>' + untestedYaml();
     }
     if (!testInfo.total) {
       testsHtml += '<p class="muted">No dbt checks guard the changed models in this closure.</p>';
     } else {
       testsHtml += testInfo.have_status
-        ? ('<p class="' + (testInfo.failed ? 'fail-text' : '') + '"><strong>' + (testInfo.passed ?? 0) + ' passed' + (testInfo.failed ? ', ' + testInfo.failed + ' failed' : '') + '</strong> of ' + testInfo.total + ' checks in slim-CI.</p>')
+        ? ('<p class="' + (testInfo.failed ? 'fail-text' : '') + '" data-testid="tests-buckets"><strong>' + (testInfo.passed ?? 0) + ' passed' + (testInfo.failed ? ', ' + testInfo.failed + ' failed' : '') + '</strong> of ' + testInfo.total + ' checks in slim-CI' +
+          (testInfo.warn ? ' · ' + testInfo.warn + ' warn <span class="muted">(reported, not failing)</span>' : '') +
+          (testInfo.partial_only ? ' · ' + testInfo.partial_only + ' row-count / recency <span class="muted">(cannot pass on a partial CI build)</span>' : '') +
+          (testInfo.not_run ? ' · ' + testInfo.not_run + ' not run <span class="muted">(no result in this build)</span>' : '') +
+          '. <span class="muted">Whether a check fails on main too is not in this report.</span></p>')
         : '<p class="muted">' + testInfo.total + ' checks cover these models. Run status not captured in this payload (manifest coverage only).</p>';
       testsHtml += '<table><thead><tr><th>check</th><th>model</th><th>status</th><th>detail</th></tr></thead><tbody>';
-      (testInfo.tests || []).forEach(t => {
-        const failed = ['fail', 'error', 'warn'].includes(t.status);
-        const st = t.status
-          ? '<span class="' + (failed ? 'fail-text' : '') + '">' + esc(t.status) + '</span>'
+      const bucketOrder = { failed: 0, warn: 1, partial_only: 2, not_run: 3, passed: 4 };
+      const bucketLabel = { failed: 'failed', warn: 'warn', partial_only: 'partial build', not_run: 'not run', passed: 'pass' };
+      [...(testInfo.tests || [])].sort((a, b) => (bucketOrder[a.bucket] ?? 4) - (bucketOrder[b.bucket] ?? 4)).forEach(t => {
+        const failed = t.bucket ? t.bucket === 'failed' : ['fail', 'error'].includes(t.status);
+        const st = t.status || t.bucket
+          ? '<span class="' + (failed ? 'fail-text' : t.bucket === 'warn' ? 'c-chg' : 'muted') + '" title="' + esc(t.status || '') + '">' + esc(t.bucket ? bucketLabel[t.bucket] : t.status) + '</span>'
           : '<span class="muted">covered</span>';
         const detail = t.failures != null && t.failures !== 0
           ? '<span class="fail-text">' + t.failures + ' failing row(s)</span>'
@@ -245,7 +317,7 @@
       testsHtml += '</tbody></table>';
     }
     testsRoot.innerHTML = testsHtml;
-    document.getElementById('tests-sum').textContent = '— ' + (testInfo.have_status ? (testInfo.passed ?? 0) + ' of ' + testInfo.total + ' passing' : (testInfo.total || 0) + ' covering');
+    document.getElementById('tests-sum').textContent = '— ' + (testInfo.have_status ? (testInfo.failed ? testInfo.failed + ' failed · ' : '') + (testInfo.passed ?? 0) + ' of ' + testInfo.total + ' passing' : (testInfo.total || 0) + ' covering');
 
     // Verdict: the risk level with one line per point to review.
     const risk = data.risk || { level: 'low', reasons: [] };
@@ -259,6 +331,76 @@
         + '<div class="vhead">' + (riskIcons[risk.level] || '') + ' <span class="risk-level">' + risk.level + ' risk</span>' + head + '</div>'
         + '<ul>' + points.map(p => '<li><span class="chip ' + p.tone + '">' + (p.tone === 'red' ? 'blocking' : 'check') + '</span><span>' + esc(p.text) + '</span></li>').join('') + '</ul></div>';
     }
+
+    // A schema.yml stub for new columns without a check; accepted values come from the build when known.
+    function untestedYaml() {
+      const un = data.untested_new_columns || [];
+      if (!un.length) return '';
+      const colOf = (m, c) => ((ddBy[m] || {}).columns || []).find(x => x.name === c) || {};
+      const vals = (m, c) => (colOf(m, c).values || []).filter(v => v.value !== null).map(v => v.value);
+      // Only what the report proves: the list is complete when the profile counts no more distinct values than are listed,
+      // and a column has no NULLs when the profile counted none. Anything else is left as a comment to check.
+      const checks = (m, c) => {
+        const col = colOf(m, c), prof = (col.profile || {}).ci || {}, v = vals(m, c), out = [], todo = [];
+        if (prof.nulls === 0) out.push('          - not_null'); else todo.push('          # check: not_null (the report does not show 0 NULLs)');
+        const q = x => "'" + String(x).replace(/'/g, "''") + "'";
+        if (v.length && typeof prof.distinct === 'number' && prof.distinct <= v.length) out.push('          - accepted_values:\n              values: [' + v.map(q).join(', ') + ']');
+        else if (v.length) todo.push('          # check: accepted_values (the report lists only the top ' + v.length + ' values, not all): [' + v.map(x => String(x).replace(/\s+/g, ' ')).join(', ') + ']');
+        return (out.length ? '\n' + out.join('\n') : ' []') + (todo.length ? '\n' + todo.join('\n') : '');
+      };
+      const yaml = un.map(u => 'models:\n  - name: ' + u.model + '\n    columns:\n' + u.columns.map(c =>
+        '      - name: ' + c + '\n        data_tests:' + checks(u.model, c)
+      ).join('\n')).join('\n');
+      const noVals = un.some(u => u.columns.some(c => !vals(u.model, c).length));
+      return '<details class="ddsame" data-testid="untested-yaml" open><summary>Suggested checks — paste into the model\'s yml</summary><pre class="diff">' + esc(yaml) + '</pre>' +
+        (noVals ? '<p class="muted ddnote">Values seen in the build are not in this report yet; add <code>accepted_values</code> once you know them.</p>' : '') + '</details>';
+    }
+
+    // What this PR does: one line per edited model, then what happened downstream and how complete the comparison is.
+    (function () {
+      const card = document.getElementById('pr-does-card'), el = document.getElementById('pr-does-root');
+      if (!card || !el) return;
+      const edited = (data.modified || []).filter(n => ddBy[n] || ddSkipBy[n]);
+      if (!ddData.enabled || !edited.length) return;
+      const est = (m, v) => (sampleK(m) > 1 ? '≈' : '') + fmtN(v * sampleK(m));
+      const line = n => {
+        const d = ddBy[n];
+        if (!d) return '<li><code>' + esc(n) + '</code> — not compared (' + esc((ddSkipBy[n] || {}).reason || 'skipped') + ')</li>';
+        const cols = d.columns || [], c = k => cols.filter(x => x.status === k);
+        const both = (d.rows_same || 0) + (d.rows_changed || 0);
+        let what;
+        if (d.status === 'new') what = 'new model, ' + fmtN(d.rows_ci) + ' rows';
+        else if (d.status === 'error') what = '<span class="fail-text">not built</span>';
+        else if (d.status === 'identical') what = 'edited, data identical on ' + est(d, both) + ' rows';
+        else {
+          const bits = [];
+          if (c('added').length) bits.push('+' + c('added').length + ' new column' + (c('added').length > 1 ? 's' : '') + ' ' + c('added').map(x => '<code>' + esc(x.name) + '</code>').join(', '));
+          if (c('removed').length) bits.push('−' + c('removed').length + ' dropped ' + c('removed').map(x => '<code>' + esc(x.name) + '</code>').join(', '));
+          if (d.rows_changed) bits.push('<span class="c-chg">' + est(d, d.rows_changed) + ' rows changed</span> in ' + c('changed').length + ' column' + (c('changed').length === 1 ? '' : 's'));
+          if (d.rows_added) bits.push('<span class="c-add">+' + est(d, d.rows_added) + ' rows</span>');
+          if (d.rows_removed) bits.push('<span class="c-rem">−' + est(d, d.rows_removed) + ' rows</span>');
+          if (!d.rows_changed && !d.rows_added && !d.rows_removed) {
+            const typed = c('changed');
+            bits.push(typed.length ? 'type changed on ' + typed.map(x => '<code>' + esc(x.name) + '</code>').join(', ') + ', values equal on ' + est(d, both) + ' rows'
+              : 'every other column equal on ' + est(d, both) + ' rows');
+          }
+          what = bits.join(' · ');
+        }
+        return '<li><a href="' + tabUrl('diff', encodeURIComponent(n)) + '" data-open="' + esc(n) + '"><code>' + esc(n) + '</code></a> — ' + what + '</li>';
+      };
+      const down = ddModels.filter(m => m.origin === 'inherited');
+      const byPr = down.filter(m => m.cause !== 'not_pr' && m.status !== 'identical'), noise = down.filter(m => m.cause === 'not_pr');
+      const same = down.filter(m => m.status === 'identical').length + (ddData.skipped || []).filter(x => x.reason !== 'not modified').length;
+      const downTxt = 'Downstream: <b>' + byPr.length + '</b> changed because of it' + (noise.length ? ' · <b>' + noise.length + '</b> differ only from the partial CI data <span class="muted">(not this PR)</span>' : '') + ' · ' + same + ' unchanged or skipped.';
+      const win = data.ci_sample;
+      const prodOnly = ddModels.reduce((s, m) => s + (m.rows_prod_only || 0) * sampleK(m), 0);
+      const winTxt = win && (win.start || win.end)
+        ? 'The CI build holds event-time data from <b>' + esc(win.start || '…') + '</b> up to, not including, <b>' + esc(win.end || 'today') + '</b> (dbt <code>--sample</code>); other rows exist only in prod and are not compared. Weekly or monthly totals that reach outside that period differ from prod for that reason alone.'
+        : (prodOnly ? 'The CI build holds only part of prod: summed over these models, ' + fmtN(prodOnly) + ' prod rows are not in it and were not compared. The period it covers is not recorded in this report.' : '');
+      el.innerHTML = '<ul class="pr-does" data-testid="pr-does">' + edited.map(line).join('') + '</ul><p data-testid="pr-does-downstream">' + downTxt + '</p>' +
+        (winTxt ? '<p class="muted" data-testid="ci-window">' + winTxt + '</p>' : '');
+      card.hidden = false;
+    })();
 
     // Result per model: status, rows, how much of the table differs, columns.
     (function () {
@@ -274,7 +416,7 @@
         ? '<p data-testid="removed-tests">Removed tests: ' + removedTests.map(t => '<code>' + esc(t) + '</code>').join(', ') + '</p>'
         : '';
       if (!modelNames.length) { el.innerHTML = testsHtml + removedHtml + '<p class="muted">' + (removedTests.length || (data.removed_models || []).length ? 'No models changed or compared.' : 'No models in this report.') + '</p>'; return; }
-      const order = { error: 0, changed: 1, new: 2, identical: 3, skipped: 4, unknown: 5 };
+      const order = { error: 0, changed: 1, new: 2, noise: 3, identical: 4, skipped: 5, unknown: 6 };
       const sorted = [...modelNames].sort((a, b) => (order[modelState(a).cls] - order[modelState(b).cls]) || a.localeCompare(b));
       el.innerHTML = testsHtml + removedHtml + '<table data-testid="overview-results"><thead><tr><th>model</th><th>status</th><th>rows (build)</th><th>differs</th><th>columns</th></tr></thead><tbody>' + sorted.map(n => {
         const d = ddBy[n], st = modelState(n);
@@ -373,12 +515,20 @@
     const exposuresCard = document.getElementById('exposures-card');
     exposuresCard.hidden = !exposures.length;
     if (exposures.length) {
-      let t = '<table><thead><tr><th>exposure</th><th>type</th><th>triggered by</th><th>link</th></tr></thead><tbody>';
-      exposures.forEach(e => {
-        const link = e.url ? '<a href="' + e.url + '" target="_blank" rel="noopener">open ↗</a>' : '—';
-        t += '<tr><td><strong>' + esc(e.label || e.name) + '</strong></td><td>' + esc(e.type || '—') + '</td><td>' + (e.triggered_by || []).map(x => '<code>' + x + '</code>').join(', ') + '</td><td>' + link + '</td></tr>';
-      });
-      t += '</tbody></table>';
+      // With a data diff, split exposures by whether a model they read had its data changed by this PR.
+      const known = exposures.some(e => Array.isArray(e.data_changed_by));
+      const hit = known ? exposures.filter(e => (e.data_changed_by || []).length) : exposures;
+      const calm = known ? exposures.filter(e => !(e.data_changed_by || []).length) : [];
+      const row = e => '<tr><td><strong>' + esc(e.label || e.name) + '</strong></td><td>' + esc(e.type || '—') + '</td><td>' +
+        (e.triggered_by || []).map(x => '<code' + ((e.data_changed_by || []).includes(x) ? ' class="c-chg"' : '') + '>' + esc(x) + '</code>').join(', ') + '</td><td>' +
+        (e.url ? '<a href="' + e.url + '" target="_blank" rel="noopener">open ↗</a>' : '—') + '</td></tr>';
+      const table = es => '<table><thead><tr><th>exposure</th><th>type</th><th>reads</th><th>link</th></tr></thead><tbody>' + es.map(row).join('') + '</tbody></table>';
+      let t = known
+        ? (hit.length ? '<p data-testid="exposures-hit"><strong>' + hit.length + '</strong> read data this PR changed (models in orange):</p>' + table(hit)
+                      : '<p data-testid="exposures-hit">None of the ' + exposures.length + ' exposures reads data this PR changed: the models they read kept their rows and values' +
+                        (ddModels.some(m => (m.columns || []).some(c => c.status === 'added')) ? ' (a new column was added; check the semantic model only if it should use it)' : '') + '.</p>')
+        : table(hit);
+      if (calm.length) t += '<details class="ddsame muted" data-testid="exposures-calm"><summary>' + calm.length + ' downstream, data unchanged by this PR</summary>' + table(calm) + '</details>';
       document.getElementById('exposures-root').innerHTML = t;
     }
 
@@ -463,13 +613,13 @@
         [...removed].forEach(c => {
           t += '<tr><td><span class="chip red">removed</span></td><td><code class="ddold">' + esc(c) + '</code></td><td class="muted">—</td><td class="muted">removed from model</td></tr>';
         });
-        otherEdges.slice(0, Math.max(0, 50 - addedEdges.length - removed.size)).forEach(e => {
-          t += '<tr><td class="muted">unchanged</td><td><code>' + esc(e.output_column) + '</code></td><td><code>' + esc(e.source_table + '.' + e.source_column) + '</code></td><td>' + esc(e.transformation) + '</td></tr>';
-        });
-        const shownCount = addedEdges.length + removed.size + Math.min(otherEdges.length, Math.max(0, 50 - addedEdges.length - removed.size));
-        const totalCount = edges.length + removed.size;
-        if (totalCount > shownCount) t += '<tr><td colspan="4" class="muted">+' + (totalCount - shownCount) + ' more…</td></tr>';
         t += '</tbody></table>';
+        // Unchanged columns stay out of the way: one closed line, their lineage inside.
+        if (otherEdges.length) {
+          t += '<details class="ddsame muted" data-testid="lineage-unchanged"><summary>' + new Set(otherEdges.map(e => e.output_column)).size + ' unchanged columns</summary><table><tbody>' +
+            otherEdges.slice(0, 300).map(e => '<tr><td><code>' + esc(e.output_column) + '</code></td><td><code>' + esc(e.source_table + '.' + e.source_column) + '</code></td><td>' + esc(e.transformation) + '</td></tr>').join('') +
+            (otherEdges.length > 300 ? '<tr><td colspan="3" class="muted">+' + (otherEdges.length - 300) + ' more source links…</td></tr>' : '') + '</tbody></table></details>';
+        }
         det.innerHTML += t;
         card.appendChild(det);
         columnsRoot.appendChild(card);

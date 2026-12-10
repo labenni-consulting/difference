@@ -218,6 +218,7 @@
     .ddold { background: #f9dcdc; color: #7f1d1d; padding: 0 0.3rem; border-radius: 3px; text-decoration: line-through; }
     .ddnew { background: #d6efdf; color: #14532d; padding: 0 0.3rem; border-radius: 3px; }
     .ddarrow { margin: 0 0.3rem; color: var(--grey); } .ddnull { opacity: 0.7; } .ddnote { font-size: 0.82rem; }
+    .dd-notpr { display: block; margin-top: 0.3rem; }
     .dd-warn { background: #fff3d6; border: 1px solid #ecd391; border-radius: 6px; padding: 0.4rem 0.7rem; font-size: 0.88rem; }
     .ddother { color: var(--grey); font-size: 0.82rem; max-width: 420px; overflow: hidden; text-overflow: ellipsis; }
     .ddcause { font-size: 0.78rem; color: var(--grey); margin-top: 0.1rem; }
@@ -292,6 +293,9 @@ details.ddsec[open] > summary { border-bottom: 1px solid var(--line, #e5ded3); m
 .sidenode code { font-size: 0.8rem; overflow-wrap: anywhere; }
 a.sidenode:hover { background: #26385a; } .sidenode.sel { background: #2a3d63; color: #fff; }
 .sidenode small { display: block; color: #8f9db3; font-size: 0.72rem; }
+.sidenode small.side-rel { color: #7aa7d9; font-style: italic; }
+.sidenode[data-depth="1"] { margin-left: 0.9rem; } .sidenode[data-depth="2"] { margin-left: 1.8rem; } .sidenode[data-depth="3"] { margin-left: 2.7rem; }
+.sidenode:not([data-depth="0"]) { border-left: 2px solid #3a4a66; border-radius: 0 6px 6px 0; }
 .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; margin-top: 0.35rem; background: #8b95a5; }
 .dot.changed { background: #e08a00; } .dot.identical { background: #4f9a63; } .dot.new { background: #3b7fb5; } .dot.error { background: #d64545; }
 .dot.removed { background: transparent; border: 1.5px solid #d64545; }
@@ -352,6 +356,13 @@ td a { color: var(--navy); text-decoration: none; } td a:hover { text-decoration
 .ddcode { background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 0.6rem 1rem; }
 .ddshow { white-space: nowrap; } .ddcols th:nth-child(2) { width: 22%; } .ddcols th:nth-child(3) { width: 14%; } .ddcols th:nth-child(4) { width: 8.5rem; }
 .ddcols .num { white-space: normal; }
+.ddprof { width: auto; min-width: 0; margin: 0.35rem 0 0.1rem; font-size: 0.8rem; border-collapse: collapse; }
+.ddprof th, .ddcols .ddprof td.num { white-space: nowrap; }
+.ddprof th { font-size: 0.68rem; text-transform: none; letter-spacing: 0; color: var(--grey); font-weight: 500; text-align: right; padding: 0.1rem 0 0.1rem 1.2rem; border: 0; background: none; }
+.ddprof th:first-child { text-align: left; padding-left: 0; font-style: italic; }
+.ddprof td { padding: 0.1rem 0 0.1rem 1.2rem !important; border: 0 !important; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ddprof td:first-child { text-align: left; padding-left: 0 !important; color: var(--grey); }
+.ddtr .ddold { text-decoration: none; } .ddtr, .ddval { font-variant-numeric: tabular-nums; } .ddval { margin-right: 0.5rem; white-space: nowrap; }
 .side-group { display: flex; justify-content: space-between; margin: 0.9rem 0.7rem 0.25rem; font-size: 0.7rem; letter-spacing: 0.08em; text-transform: uppercase; color: #8f9db3; }
 .side-group:first-child { margin-top: 0.2rem; } .side-group b { font-weight: 600; }
 .side-group[data-group="changed"] span { color: #e8a53a; } .side-group[data-group="not built"] span { color: #e57373; } .side-group[data-group="identical"] span { color: #7fbf8f; }
@@ -423,3 +434,9 @@ td a { color: var(--navy); text-decoration: none; } td a:hover { text-decoration
   .lin-edge { stroke: #6b7585; } .lin-edge.hit { stroke: #e06a6a; }
   .lin-svg.focus .lin-edge.near { stroke: #e6e9ef; }
 }
+.ddschema { margin-top: 0.8rem; } .ddschema-lead { margin: 0 0 0.4rem; font-size: 0.9rem; }
+.ddschema-note { font-size: 0.84rem; color: var(--grey); margin: 0.2rem 0; } .ddsub { font-size: 0.75rem; }
+.dot.noise { background: #9a8a6a; } .chip.noise { background: #eceae5; color: #6b5a33; }
+.side-group[data-group="not from this PR"] span { color: #b8a57d; }
+.pr-does { margin: 0.2rem 0 0.6rem; padding-left: 1.1rem; } .pr-does li { margin: 0.2rem 0; }
+@media (prefers-color-scheme: dark) { .chip.noise { background: #3a3426; color: #d8c79c; } }

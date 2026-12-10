@@ -473,6 +473,9 @@ def build_impact_payload(
         "modified_tests": sorted(test_display_name_of(current, uid) for uid in modified_tests),
         "removed_tests": sorted(test_display_name_of(baseline, uid) for uid in gone_tests),
         "ci_excluded_modified": ci_excluded_modified,
+        # Window of event_time data the CI build holds (dbt --sample), when the caller passes it.
+        "ci_sample": ({"start": os.environ.get("CI_SAMPLE_START"), "end": os.environ.get("CI_SAMPLE_END")}
+                      if os.environ.get("CI_SAMPLE_START") or os.environ.get("CI_SAMPLE_END") else None),
         "impact_models": sorted(impact_models),
         "dag_models": sorted(dag_models),
         "removed_models": removed,

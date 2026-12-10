@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
+
+from .triage import triage
 
 
 def evaluations_root() -> Path:
@@ -23,11 +26,13 @@ def differing_rows(m: dict) -> int:
 
 def tldr(payload: dict) -> str:
     """One Dutch line: how many models changed in the data, how many rows, and what could not be compared."""
+    payload = triage(copy.deepcopy(payload))  # same verdict as the page
     models = (payload.get("datadiff") or {}).get("models") or []
     names = set(payload.get("modified") or []) | set(payload.get("impact_models") or []) | {m["model"] for m in models}
-    changed = [m for m in models if m.get("status") not in ("identical", "error")]
+    from_pr = [m for m in models if m.get("cause") != "not_pr"]
+    changed = [m for m in from_pr if m.get("status") not in ("identical", "error")]
     rows = sum(differing_rows(m)
-               * ((m.get("sampled") or {}).get("keep_one_in") or 1) for m in models)
+               * ((m.get("sampled") or {}).get("keep_one_in") or 1) for m in from_pr)
     not_built = [m["model"] for m in models if m.get("status") == "error"]
     level = (payload.get("risk") or {}).get("level", "low")
     parts = [f"{len(changed)} van {len(names)} modellen veranderen in de data"]

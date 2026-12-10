@@ -26,12 +26,17 @@ from typing import Any
 
 Run = Callable[[str], list[dict[str, Any]]]
 
+# Why a downstream model was skipped; triage reads these to tell "unchanged" from "not compared".
+SKIP_NO_PARENT_CHANGED = "no parent changed"
+SKIP_PARENT_ONLY_ADDED_COLUMNS = "parent only added columns this model does not read"
+
 DEFAULT_ROW_LIMIT = 100  # sample rows per kind (changed / added / removed)
 MAX_TRANSITION_COLUMNS = 8
 TRANSITIONS_PER_COLUMN = 5
 DEFAULT_MAX_ROWS = 5_000_000  # above this both sides are key-hash sampled
 DEFAULT_SAMPLE_MOD = 20  # keep 1 in N keys when sampling
 MAX_SAME_COLUMNS = 80  # unchanged columns kept per changed sample row (for "show all columns" and search)
+SCHEMA_ROW_LIMIT = 20  # rows in both sides shown with the values of a new or dropped column
 MAX_CELL_COLUMNS = 12 # columns shown per added / removed sample row
 # Repo-wide sentinels (AGENTS.md § Sentinels): a value that *becomes* one of these (or NULL)
 # is a sharper review signal than "value changed".
@@ -486,7 +491,16 @@ def _diff_model(
                                kinds=("changed", "added") if ci_partial else ("changed", "added", "removed"))
         for cr in [c for c in col_rows if c["status"] == "changed" and c.get("changed_rows")][:MAX_TRANSITION_COLUMNS]:
             cr["transitions"] = _transitions(run, prod_src, ci_src, keys, shared, cr["name"])
-            cr["profile"] = _profile_pair(run, prod_src, ci_src, cr["name"], cr["type_prod"], cr["type_ci"])
+            cr["profile"] = _profile_pair(run, prod_src, ci_src, keys, cr["name"], cr["type_prod"], cr["type_ci"])
+        if (added_cols or removed_cols) and row_limit > 0:
+            out["schema_rows"] = _schema_rows(run, prod_src, ci_src, keys, added_cols, removed_cols,
+                                              min(row_limit, SCHEMA_ROW_LIMIT))
+        # A new column has nothing to compare against: show what your build put in it.
+        for cr in [c for c in col_rows if c["status"] == "added"][:MAX_TRANSITION_COLUMNS]:
+            cr["values"] = _top_values(run, ci_src, cr["name"])
+            prof = _profile(run, ci_src, cr["name"], cr["type_ci"] or "")
+            if prof:
+                cr["profile"] = {"prod": None, "ci": prof}
         out["built"] = _built_at(run, prod, ci, ignored)
         schema_changed = bool(added_cols or removed_cols) or any(_type_changed(shared, c) for c in shared)
         if (out["rows_changed"] or out["rows_added"] or out["rows_removed"]
@@ -632,27 +646,64 @@ def _transitions(
 _NUMERIC_TYPES = ("int", "bigint", "smallint", "numeric", "decimal", "double", "real", "float", "tinyint", "hugeint")
 
 
+def _profile_exprs(c: str, data_type: str) -> tuple[str, dict[str, str]]:
+    """Profile kind and the aggregate expressions over the quoted column ``c`` for one side."""
+    t = str(data_type).lower()
+    if t.startswith("bool"):
+        return "bool", {"n": "count(*)", "v": f"sum(case when {c} then 1 else 0 end)",
+                        "nul": f"sum(case when {c} is null then 1 else 0 end)"}
+    if t.startswith(_NUMERIC_TYPES):
+        return "number", {"n": "count(*)", "nn": f"count({c})", "sm": f"sum({c})", "av": f"avg({c})",
+                          "mn": f"min({c})", "mx": f"max({c})"}
+    return "text", {"n": "count(*)", "dv": f"count(distinct {c})", "nul": f"sum(case when {c} is null then 1 else 0 end)"}
+
+
+def _profile_row(kind: str, r: dict[str, Any], pre: str = "") -> dict[str, Any]:
+    g = lambda k: r[pre + k]  # noqa: E731
+    if kind == "bool":
+        return {"kind": "bool", "n": int(g("n")), "true": int(g("v") or 0), "nulls": int(g("nul") or 0)}
+    if kind == "number":
+        return {"kind": "number", "n": int(g("n")), "nulls": int(g("n")) - int(g("nn")),
+                **{k: (None if g(k) is None else float(g(k))) for k in ("sm", "av", "mn", "mx")}}
+    return {"kind": "text", "n": int(g("n")), "distinct": int(g("dv")), "nulls": int(g("nul") or 0)}
+
+
 def _profile(run: Run, src: str, col: str, data_type: str) -> dict[str, Any] | None:
     """What the column looks like on one side: share true (bool), sum/avg/min/max (number), distinct (other)."""
-    c, t = q(col), str(data_type).lower()
+    kind, exprs = _profile_exprs(q(col), data_type)
     try:
-        if t.startswith("bool"):
-            r = run(f"select count(*) as n, sum(case when {c} then 1 else 0 end) as v, "
-                    f"sum(case when {c} is null then 1 else 0 end) as nul from {src} s")[0]
-            return {"kind": "bool", "n": int(r["n"]), "true": int(r["v"] or 0), "nulls": int(r["nul"] or 0)}
-        if t.startswith(_NUMERIC_TYPES):
-            r = run(f"select count(*) as n, count({c}) as nn, sum({c}) as sm, avg({c}) as av, min({c}) as mn, max({c}) as mx from {src} s")[0]
-            return {"kind": "number", "n": int(r["n"]), "nulls": int(r["n"]) - int(r["nn"]),
-                    **{k: (None if r[k] is None else float(r[k])) for k in ("sm", "av", "mn", "mx")}}
-        r = run(f"select count(*) as n, count(distinct {c}) as dv, sum(case when {c} is null then 1 else 0 end) as nul from {src} s")[0]
-        return {"kind": "text", "n": int(r["n"]), "distinct": int(r["dv"]), "nulls": int(r["nul"] or 0)}
+        return _profile_row(kind, run(f"select {', '.join(f'{e} as {k}' for k, e in exprs.items())} from {src} s")[0])
     except Exception:  # noqa: BLE001 — a missing profile must not hide the diff itself
         return None
 
 
-def _profile_pair(run: Run, prod_src: str, ci_src: str, col: str, type_prod: str | None, type_ci: str | None) -> dict[str, Any] | None:
-    p, c = _profile(run, prod_src, col, type_prod or ""), _profile(run, ci_src, col, type_ci or "")
-    return {"prod": p, "ci": c} if p and c and p["kind"] == c["kind"] else None
+def _profile_pair(
+    run: Run, prod_src: str, ci_src: str, keys: list[str], col: str, type_prod: str | None, type_ci: str | None,
+) -> dict[str, Any] | None:
+    """Profile both sides over the rows they share by key, so a CI build that holds part of the data compares like with like.
+
+    One scan of the join serves both sides.
+    """
+    kp, ep = _profile_exprs(f"p.{q(col)}", type_prod or "")
+    kc, ec = _profile_exprs(f"c.{q(col)}", type_ci or "")
+    if kp != kc:
+        return None
+    sel = ", ".join([f"{e} as p_{k}" for k, e in ep.items()] + [f"{e} as c_{k}" for k, e in ec.items()])
+    try:
+        r = run(f"select {sel} from {prod_src} p join {ci_src} c on {_join(keys)} where p.{q(keys[0])} is not null")[0]
+        return {"prod": _profile_row(kp, r, "p_"), "ci": _profile_row(kc, r, "c_"), "basis": "matched"}
+    except Exception:  # noqa: BLE001 — a missing profile must not hide the diff itself
+        return None
+
+
+def _top_values(run: Run, src: str, col: str) -> list[dict[str, Any]]:
+    """Most common values of one column on one side (a new column's contents)."""
+    sql = (f"select cast({q(col)} as text) as v, count(*) as n from {src} s "
+           f"group by 1 order by 2 desc, 1 limit {TRANSITIONS_PER_COLUMN}")
+    try:
+        return [{"value": r["v"], "rows": int(r["n"])} for r in run(sql)]
+    except Exception:  # noqa: BLE001 — a missing breakdown must not hide the diff itself
+        return []
 
 
 def _built_at(run: Run, prod: tuple[str, str], ci: tuple[str, str], ignored: dict[str, str]) -> dict[str, Any] | None:
@@ -724,6 +775,33 @@ def _samples(
     return out
 
 
+def _schema_rows(
+    run: Run, prod_src: str, ci_src: str, keys: list[str],
+    added: list[str], removed: list[str], limit: int,
+) -> list[dict[str, Any]]:
+    """Rows both sides have, with what a new column holds in your build and a dropped one held in prod.
+
+    No row "differs" on such a column (the other side has no value), so the changed-row
+    samples never show it; this sample does.
+    """
+    added, removed = added[:MAX_CELL_COLUMNS], removed[:MAX_CELL_COLUMNS]
+    sel = [f"p.{q(k)} as {q('k_' + str(i))}" for i, k in enumerate(keys)]
+    sel += [f"c.{q(c)} as {q('a_' + str(i))}" for i, c in enumerate(added)]
+    sel += [f"p.{q(c)} as {q('r_' + str(i))}" for i, c in enumerate(removed)]
+    order = ", ".join(str(i + 1) for i in range(len(keys)))
+    sql = (f"select {', '.join(sel)} from {prod_src} p join {ci_src} c on {_join(keys)} "
+           f"where p.{q(keys[0])} is not null order by {order} limit {int(limit)}")
+    try:
+        recs = run(sql)
+    except Exception:  # noqa: BLE001 — a missing sample must not hide the diff itself
+        return []
+    return [{
+        "key": " · ".join(str(_jsonable(r[f"k_{i}"])) for i in range(len(keys))),
+        "added": {c: _jsonable(r[f"a_{i}"]) for i, c in enumerate(added)},
+        "removed": {c: _jsonable(r[f"r_{i}"]) for i, c in enumerate(removed)},
+    } for r in recs]
+
+
 def walk(
     models: set[str],
     edges: list[dict[str, str]],
@@ -754,8 +832,8 @@ def walk(
         ]
         if m not in modified and not changed_parents:
             unread = [p for p in ps if results.get(p, {}).get("status") == "changed"]
-            reason = ("parent only added columns this model does not read" if unread
-                      else "no parent changed" if ps else "not modified")
+            reason = (SKIP_PARENT_ONLY_ADDED_COLUMNS if unread
+                      else SKIP_NO_PARENT_CHANGED if ps else "not modified")
             entry = {"model": m, "parents": ps, "reason": reason}
             prod_only = [p for p in ps if p in modified and results.get(p, {}).get("rows_prod_only", 0) > 0]
             if prod_only:
@@ -809,6 +887,7 @@ def _star_from(sql: str, parent: str, relation_names: tuple[str, ...] = ()) -> b
     parentheses (``extract(year from d)``) or after ``distinct`` is not the select's ``from``.
     Works on raw and compiled (``"db"."s"."x"``) SQL."""
     names = "|".join(re.escape(n) for n in dict.fromkeys((parent, *relation_names)) if n)
+    sql = _unwrap_event_time_filter(sql)
     ref_ = rf"\{{\{{\s*ref\(\s*(?:['\"][^'\"]+['\"]\s*,\s*)?['\"](?:{names})['\"]\s*\)\s*\}}\}}"
     if re.search(rf"star\s*\([^)]*ref\(\s*(?:['\"][^'\"]+['\"]\s*,\s*)?['\"](?:{names})['\"]", sql, re.IGNORECASE):
         return True
@@ -816,6 +895,20 @@ def _star_from(sql: str, parent: str, relation_names: tuple[str, ...] = ()) -> b
     text = _STRIP.sub(lambda m: " " if m.group(0)[0] in "-/" else "''", re.sub(rel_, f" {_PARENT} ", sql, flags=re.IGNORECASE))
     toks = [t.lower() if t[0] != '"' else t for t in re.findall(r'"[^"]*"|\w+|\S', text)]
     return any(_select_reads_parent(toks, i) for i, t in enumerate(toks) if t == "select")
+
+
+# dbt's --sample / microbatch filter wraps a ref to an event_time model as
+# ``(select * from <relation> where <col> >= '…' and <col> < '…') _dbt_et_filter_subq_<name>``.
+# That ``*`` is dbt's, not the model's: read it as the bare relation.
+_ET_FILTER = re.compile(
+    r"\(\s*select\s+\*\s+from\s+((?:\"[^\"]*\"|\w+)(?:\s*\.\s*(?:\"[^\"]*\"|\w+))*)\s+where\s+"
+    r"[\w\".]+\s*[<>]=?\s*'[^']*'(?:\s+and\s+[\w\".]+\s*[<>]=?\s*'[^']*')?\s*\)(?:\s*_dbt_et_filter_subq_\w+)?",
+    re.IGNORECASE,
+)
+
+
+def _unwrap_event_time_filter(sql: str) -> str:
+    return _ET_FILTER.sub(lambda m: m.group(1), sql)
 
 
 def _select_reads_parent(toks: list[str], i: int) -> bool:
