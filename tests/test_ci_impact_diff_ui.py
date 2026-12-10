@@ -1194,3 +1194,12 @@ def test_overview_rows_differ_kpi_counts_larger_side_for_row_matched(base_url):
     finally:
         srv.shutdown()
     assert "1,000" in kpi and "2,000" not in kpi
+
+
+def test_sidebar_lists_parents_above_children_with_a_relation_line(page):
+    rel = lambda m: page.locator(f".sidenode[data-open={m}] [data-testid=side-rel]").all_inner_texts()
+    assert rel("dim_item") == ["parent"]
+    assert rel("fct_sales_line") == ["child of dim_item"]
+    assert rel("agg_sales_daily_group") == ["child of fct_sales_line"]
+    depth = lambda m: page.locator(f".sidenode[data-open={m}]").get_attribute("data-depth")
+    assert (depth("dim_item"), depth("fct_sales_line"), depth("agg_sales_daily_group")) == ("0", "1", "2")

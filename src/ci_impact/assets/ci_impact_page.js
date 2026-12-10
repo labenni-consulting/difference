@@ -134,11 +134,60 @@
       const walk = Object.keys(ddBy);  // data-diff order: edited models first, then what they feed
       const list = [...walk, ...[...names].filter(n => !ddBy[n]).sort((a, b) => (modified.has(b) - modified.has(a)) || a.localeCompare(b))];
       const link = !!ddData.enabled;
-      const node = n => {
+      // Lineage inside a group: each model's nearest ancestors in the same group, found through models of other groups.
+      const parentsOf = {};
+      (data.model_edges || []).forEach(e => (parentsOf[e.to] = parentsOf[e.to] || []).push(e.from));
+      function groupTree(ns) {
+        const inGroup = new Set(ns), pos = Object.fromEntries(ns.map((n, i) => [n, i]));
+        const up = {}, depth = {};
+        ns.forEach(n => {
+          const found = new Map(), seen = new Set([n]);
+          let frontier = (parentsOf[n] || []).map(p => [p, 0]);
+          while (frontier.length) {
+            const next = [];
+            frontier.forEach(([p, hops]) => {
+              if (seen.has(p)) return;
+              seen.add(p);
+              if (inGroup.has(p)) { if (!found.has(p)) found.set(p, hops); }
+              else (parentsOf[p] || []).forEach(q => next.push([q, hops + 1]));
+            });
+            frontier = next;
+          }
+          up[n] = [...found].sort((a, b) => pos[a[0]] - pos[b[0]]);
+        });
+        const depthOf = (n, stack = new Set()) => {
+          if (depth[n] !== undefined) return depth[n];
+          if (stack.has(n)) return 0;
+          stack.add(n);
+          return (depth[n] = up[n].length ? 1 + Math.max(...up[n].map(([p]) => depthOf(p, stack))) : 0);
+        };
+        ns.forEach(n => depthOf(n));
+        // Hang each model under its deepest in-group ancestor, so it is listed after every one of them.
+        const kids = {}, roots = [];
+        ns.forEach(n => {
+          if (!up[n].length) return roots.push(n);
+          const main = up[n].reduce((a, b) => (depth[b[0]] > depth[a[0]] ? b : a))[0];
+          (kids[main] = kids[main] || []).push(n);
+        });
+        const out = [], placed = new Set();
+        const visit = n => { if (placed.has(n)) return; placed.add(n); out.push(n); (kids[n] || []).forEach(visit); };
+        roots.forEach(visit);
+        ns.forEach(visit);
+        return out.map(n => ({ n, depth: depth[n], up: up[n], hasKids: !!(kids[n] || []).length }));
+      }
+      const relation = t => {
+        if (!t.up.length) return t.hasKids ? 'parent' : '';
+        const names = t.up.map(([p]) => p), via = Math.min(...t.up.map(([, h]) => h));
+        return 'child of ' + names.join(', ') + (via ? ' (via ' + via + (via === 1 ? ' model' : ' models') + ')' : '');
+      };
+      const node = (n, t) => {
         const st = modelState(n);
-        const inner = '<i class="dot ' + st.cls + '"></i><span><code>' + esc(n).replace(/_/g, '_<wbr>') + '</code><small>' + (ddBy[n] && ddBy[n].dup_keys ? '⚠ ' : '') + esc(st.label) + (modified.has(n) ? ' · edited' : '') + '</small></span>';
-        return link ? '<a class="sidenode" href="' + tabUrl('diff', encodeURIComponent(n)) + '" data-open="' + esc(n) + '">' + inner + '</a>'
-          : '<div class="sidenode">' + inner + '</div>';
+        const rel = t ? relation(t) : '';
+        const inner = '<i class="dot ' + st.cls + '"></i><span><code>' + esc(n).replace(/_/g, '_<wbr>') + '</code><small>' + (ddBy[n] && ddBy[n].dup_keys ? '⚠ ' : '') + esc(st.label) + (modified.has(n) ? ' · edited' : '') + '</small>' +
+          (rel ? '<small class="side-rel" data-testid="side-rel">' + esc(rel).replace(/_/g, '_<wbr>') + '</small>' : '') + '</span>';
+        const attrs = ' data-depth="' + (t ? Math.min(t.depth, 3) : 0) + '"';
+        return link ? '<a class="sidenode"' + attrs + ' href="' + tabUrl('diff', encodeURIComponent(n)) + '" data-open="' + esc(n) + '">' + inner + '</a>'
+          : '<div class="sidenode"' + attrs + '>' + inner + '</div>';
       };
       // Three groups by what the data diff found; models it did not compare get a fourth only when there are any.
       const groupOf = n => ({ changed: 'changed', new: 'changed', error: 'not built', identical: 'identical', skipped: 'identical' }[modelState(n).cls] || 'not compared');
@@ -149,7 +198,7 @@
       const goneHtml = gone.length ? '<div class="side-group" data-group="removed"><span>removed</span><b>' + gone.length + '</b></div>' + gone.map(goneNode).join('') : '';
       el.innerHTML = (['changed', 'identical', 'not built', 'not compared'].map(g => {
         const ns = list.filter(n => groupOf(n) === g);
-        return ns.length ? '<div class="side-group" data-group="' + g + '"><span>' + g + '</span><b>' + ns.length + '</b></div>' + ns.map(node).join('') : '';
+        return ns.length ? '<div class="side-group" data-group="' + g + '"><span>' + g + '</span><b>' + ns.length + '</b></div>' + groupTree(ns).map(t => node(t.n, t)).join('') : '';
       }).join('') + goneHtml) || '<p class="muted" style="padding:0 0.7rem">No models.</p>';
     })();
     window.ciMarkSelected = name => document.querySelectorAll('#diff-tree .sidenode').forEach(a => a.classList.toggle('sel', a.dataset.open === name));
