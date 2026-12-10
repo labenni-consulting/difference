@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import html
+import copy
 import json
 import os
 from pathlib import Path
@@ -29,6 +30,9 @@ def short_worktree(wt: str | None) -> str:
 
 
 def render_page(payload: dict) -> str:
+    from .triage import triage
+
+    payload = triage(copy.deepcopy(payload))
     data_json = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
     pr = html.escape(str(payload.get("pr_number", "")))
     pr_query = f"?pr={pr}" if pr else ""
