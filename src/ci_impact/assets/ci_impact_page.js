@@ -193,8 +193,8 @@
       }
       const relation = t => {
         if (!t.up.length) return t.hasKids ? 'parent' : '';
-        const names = t.up.map(([p]) => p), via = Math.min(...t.up.map(([, h]) => h));
-        return 'child of ' + names.join(', ') + (via ? ' (via ' + via + (via === 1 ? ' model' : ' models') + ')' : '');
+        // Each parent with its own distance: models outside the list between it and this one.
+        return 'child of ' + t.up.map(([p, h]) => p + (h ? ' (via ' + h + (h === 1 ? ' model' : ' models') + ')' : '')).join(', ');
       };
       const node = (n, t) => {
         const st = modelState(n);

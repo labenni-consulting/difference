@@ -1396,3 +1396,12 @@ def test_overview_names_a_type_change_when_no_row_changed():
     items = _visit(payload, "/ci/overview?pr=demo", lambda pg: pg.locator("[data-testid=pr-does] li").all_inner_texts())
     line = [t for t in items if t.startswith("dim_item")][0]
     assert "type changed on amt" in line and "every other column equal" not in line
+
+
+def test_sidebar_relation_gives_each_parent_its_own_distance():
+    payload = demo.build_demo_payload()
+    payload["model_edges"] += [{"from": "mart_item_outlet", "to": "int_bridge"},
+                               {"from": "int_bridge", "to": "agg_sales_daily_group"}]
+    rel = _visit(payload, "/ci/overview?pr=demo", lambda pg: pg.locator(
+        ".sidenode[data-open=agg_sales_daily_group] [data-testid=side-rel]").all_inner_texts())
+    assert rel == ["child of mart_item_outlet (via 1 model), fct_sales_line"]
