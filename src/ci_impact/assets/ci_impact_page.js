@@ -524,9 +524,9 @@
         t += '</tbody></table>';
         // Unchanged columns stay out of the way: one closed line, their lineage inside.
         if (otherEdges.length) {
-          t += '<details class="ddsame muted" data-testid="lineage-unchanged"><summary>' + otherEdges.length + ' unchanged columns</summary><table><tbody>' +
-            otherEdges.slice(0, 200).map(e => '<tr><td><code>' + esc(e.output_column) + '</code></td><td><code>' + esc(e.source_table + '.' + e.source_column) + '</code></td><td>' + esc(e.transformation) + '</td></tr>').join('') +
-            (otherEdges.length > 200 ? '<tr><td colspan="3" class="muted">+' + (otherEdges.length - 200) + ' more…</td></tr>' : '') + '</tbody></table></details>';
+          t += '<details class="ddsame muted" data-testid="lineage-unchanged"><summary>' + new Set(otherEdges.map(e => e.output_column)).size + ' unchanged columns</summary><table><tbody>' +
+            otherEdges.slice(0, 300).map(e => '<tr><td><code>' + esc(e.output_column) + '</code></td><td><code>' + esc(e.source_table + '.' + e.source_column) + '</code></td><td>' + esc(e.transformation) + '</td></tr>').join('') +
+            (otherEdges.length > 300 ? '<tr><td colspan="3" class="muted">+' + (otherEdges.length - 300) + ' more source links…</td></tr>' : '') + '</tbody></table></details>';
         }
         det.innerHTML += t;
         card.appendChild(det);
