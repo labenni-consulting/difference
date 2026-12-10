@@ -962,3 +962,13 @@ def test_removed_models_list_in_the_comment_is_capped(tmp_path):
     section = md.split("**Removed models**")[1]
     assert section.count("(was already switched off)") == TEST_LIST_CAP
     assert "- … and 10 more" in section
+
+
+def test_ci_sample_window_comes_from_the_environment(monkeypatch):
+    monkeypatch.setenv("CI_SAMPLE_START", "2026-11-01")
+    monkeypatch.setenv("CI_SAMPLE_END", "2026-12-01")
+    assert _build()["ci_sample"] == {"start": "2026-11-01", "end": "2026-12-01"}
+    monkeypatch.delenv("CI_SAMPLE_END")
+    assert _build()["ci_sample"] == {"start": "2026-11-01", "end": None}
+    monkeypatch.delenv("CI_SAMPLE_START")
+    assert _build()["ci_sample"] is None

@@ -154,10 +154,13 @@
       }
 
       const num = v => v === null || v === undefined ? '—' : Math.abs(v) >= 1000 ? Math.round(v).toLocaleString('en-US') : String(Math.round(v * 100) / 100);
-      // A value as text: real numbers get thousands separators and at most 2 decimals; text (codes, years, ids) stays as it is.
-      const showVal = v => {
+      // A value as text: values of numeric columns get thousands separators and at most 2 decimals (numeric arrives as text);
+      // text columns (codes, years, ids) stay as they are, whatever the value looks like.
+      const NUMERIC_TYPE = /^(numeric|decimal|dec|u?(tiny|small|big|huge)?int(eger)?\d*|float\d*|double|real|money|number)\b/i;
+      const showVal = (v, type) => {
         if (v === null || v === undefined) return 'NULL';
-        return typeof v === 'number' ? v.toLocaleString('en-US', { maximumFractionDigits: 2 }) : String(v);
+        const numeric = typeof v === 'number' || (NUMERIC_TYPE.test(type || '') && /^-?\d+(\.\d+)?$/.test(String(v)));
+        return numeric ? Number(v).toLocaleString('en-US', { maximumFractionDigits: 2 }) : String(v);
       };
       // How the column looks on each side, as a small table: only the measures that differ.
       function profileHtml(c) {
@@ -184,7 +187,7 @@
       function valuesHtml(m, c) {
         if (!(c.values || []).length) return '';
         return '<div class="ddtrans" data-testid="diff-new-values"><span class="muted">values:</span> ' + c.values.map(v =>
-          '<span class="ddval"><span class="ddnew">' + esc(showVal(v.value)) + '</span> <span class="muted">× ' + est(m, v.rows) + '</span></span>').join(' ') + '</div>';
+          '<span class="ddval"><span class="ddnew">' + esc(showVal(v.value, c.type_ci)) + '</span> <span class="muted">× ' + est(m, v.rows) + '</span></span>').join(' ') + '</div>';
       }
       function builtHtml(m) {
         if (m.status === 'new' || m.status === 'no_key') return '';
@@ -229,7 +232,7 @@
               (c.to_empty ? '<div class="c-rem" title="became NULL or UNKNOWN / NONE / N/A / INVALID">' + fmt(c.to_empty) + ' became empty</div>' : '');
             const trs = (c.transitions || []).length ? '<div class="ddtrans" data-testid="diff-transitions">' + c.transitions.map(t =>
               '<button type="button" class="ddtr' + (state.trans && state.trans.col === c.name && state.trans.old === t.old && state.trans.new === t.new ? ' on' : '') +
-              '" data-col="' + esc(c.name) + '" data-old="' + esc(t.old === null ? '' : t.old) + '" data-new="' + esc(t.new === null ? '' : t.new) + '" data-null-old="' + (t.old === null ? 1 : 0) + '" data-null-new="' + (t.new === null ? 1 : 0) + '"><span class="ddold">' + esc(showVal(t.old)) + '</span><span class="ddarrow">→</span><span class="ddnew">' + esc(showVal(t.new)) + '</span> <span class="muted">× ' + est(m, t.rows) + '</span></button>').join(' ') + '</div>' : '';
+              '" data-col="' + esc(c.name) + '" data-old="' + esc(t.old === null ? '' : t.old) + '" data-new="' + esc(t.new === null ? '' : t.new) + '" data-null-old="' + (t.old === null ? 1 : 0) + '" data-null-new="' + (t.new === null ? 1 : 0) + '"><span class="ddold">' + esc(showVal(t.old, c.type_ci || c.type_prod)) + '</span><span class="ddarrow">→</span><span class="ddnew">' + esc(showVal(t.new, c.type_ci || c.type_prod)) + '</span> <span class="muted">× ' + est(m, t.rows) + '</span></button>').join(' ') + '</div>' : '';
             const ai = c.ai_explanation ? '<div class="ddcol-ai" data-testid="diff-col-ai">' + fmtAi(c.ai_explanation) + '</div>' : '';
             const cause = (c.caused_by || []).length ? '<div class="ddcause">← ' + c.caused_by.map(x => '<code>' + esc(x) + '</code>').join(', ') + '</div>' : '';
             const act = c.status === 'changed' ? '<button type="button" class="ddshow">' + (state.column === c.name ? 'show all rows' : 'show rows →') + '</button>' : '';

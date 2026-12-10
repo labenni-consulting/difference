@@ -1304,6 +1304,62 @@ def test_text_values_are_shown_as_they_are():
     assert "00123" in txt and "2024" in txt and "2,024" not in txt
 
 
+def test_numeric_column_values_are_formatted_and_text_column_values_are_not():
+    payload = demo.build_demo_payload()
+    dim = [m for m in payload["datadiff"]["models"] if m["model"] == "dim_item"][0]
+    cols = {c["name"]: c for c in dim["columns"]}
+    cols["unit_price"]["transitions"] = [{"old": "12345.6700", "new": "12345.8800", "rows": 3}]
+    cols["artikelgroep_name"]["transitions"] = [{"old": "00123", "new": "12345.6700", "rows": 3}]
+    txt = lambda col: _visit(payload, "/ci/diff?pr=demo#dim_item",
+                             lambda pg: pg.locator(f"[data-col={col}][data-old]").first.inner_text())
+    assert "12,345.67" in txt("unit_price") and "12,345.88" in txt("unit_price")
+    assert "00123" in txt("artikelgroep_name") and "12345.6700" in txt("artikelgroep_name")
+
+
+def _yaml_for(values, profile):
+    payload = demo.build_demo_payload()
+    dim = [m for m in payload["datadiff"]["models"] if m["model"] == "dim_item"][0]
+    col = [c for c in dim["columns"] if c["name"] == "is_outlet"][0]
+    col["values"] = values
+    col["profile"] = {"prod": None, "ci": profile}
+    payload["untested_new_columns"] = [{"model": "dim_item", "columns": ["is_outlet"]}]
+
+    def look(pg):
+        pg.evaluate("document.getElementById('tests-card').open = true")
+        pg.wait_for_selector("[data-testid=untested-yaml]")
+        return pg.locator("[data-testid=untested-yaml] pre").first.inner_text()
+    return _visit(payload, "/ci/overview?pr=demo", look)
+
+
+def test_suggested_yaml_only_proposes_checks_the_report_proves():
+    top5 = [{"value": v, "rows": 1} for v in "abcde"]
+    unproven = _yaml_for(top5, {"kind": "text", "n": 9, "distinct": 8, "nulls": 2})
+    assert "- not_null" not in unproven and "- accepted_values" not in unproven
+    assert "# controleer: not_null" in unproven and "# controleer: accepted_values" in unproven
+    assert "data_tests: []" in unproven
+    proven = _yaml_for(top5, {"kind": "text", "n": 9, "distinct": 5, "nulls": 0})
+    assert "- not_null" in proven and "values: ['a', 'b', 'c', 'd', 'e']" in proven and "controleer" not in proven
+
+
+def test_not_run_checks_are_listed_above_passed_ones():
+    payload = demo.build_demo_payload()
+    payload["tests"] = {"total": 3, "have_status": True, "passed": 2, "failed": 0, "not_run": 1, "tests": [
+        {"name": "t_pass", "models": ["dim_item"], "status": "pass", "bucket": "passed"},
+        {"name": "t_other_pass", "models": ["dim_item"], "status": "pass", "bucket": "passed"},
+        {"name": "t_never", "models": ["dim_item"], "status": None, "bucket": "not_run"}]}
+    def look(pg):
+        pg.evaluate("document.getElementById('tests-card').open = true")
+        return pg.locator("#tests-root tbody tr td:first-child").all_inner_texts()
+    assert _visit(payload, "/ci/overview?pr=demo", look)[0] == "t_never"
+
+
+def test_ci_window_text_says_the_end_day_is_not_included():
+    payload = demo.build_demo_payload()
+    payload["ci_sample"] = {"start": "2026-11-01", "end": "2026-12-01"}
+    txt = _visit(payload, "/ci/overview?pr=demo", lambda pg: pg.locator("[data-testid=ci-window]").inner_text())
+    assert "from 2026-11-01 up to, not including, 2026-12-01" in txt
+
+
 def test_schema_sample_hides_while_a_column_filter_is_on():
     def look(pg):
         pg.wait_for_selector("[data-testid=diff-schema-rows]")
@@ -1315,7 +1371,9 @@ def test_schema_sample_hides_while_a_column_filter_is_on():
 def test_suggested_yaml_quotes_every_value_and_appears_once():
     payload = demo.build_demo_payload()
     dim = [m for m in payload["datadiff"]["models"] if m["model"] == "dim_item"][0]
-    [c for c in dim["columns"] if c["name"] == "is_outlet"][0]["values"] = [{"value": "O'Brien", "rows": 2}, {"value": "00", "rows": 1}]
+    outlet = [c for c in dim["columns"] if c["name"] == "is_outlet"][0]
+    outlet["values"] = [{"value": "O'Brien", "rows": 2}, {"value": "00", "rows": 1}]
+    outlet["profile"] = {"prod": None, "ci": {"kind": "text", "n": 3, "distinct": 2, "nulls": 0}}
     payload["untested_new_columns"] = [{"model": "dim_item", "columns": ["is_outlet"]}]
 
     def look(pg):

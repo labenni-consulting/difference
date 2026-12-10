@@ -302,9 +302,9 @@
           '. <span class="muted">Whether a check fails on main too is not in this report.</span></p>')
         : '<p class="muted">' + testInfo.total + ' checks cover these models. Run status not captured in this payload (manifest coverage only).</p>';
       testsHtml += '<table><thead><tr><th>check</th><th>model</th><th>status</th><th>detail</th></tr></thead><tbody>';
-      const bucketOrder = { failed: 0, warn: 1, partial_only: 2, not_run: 4, passed: 3 };
+      const bucketOrder = { failed: 0, warn: 1, partial_only: 2, not_run: 3, passed: 4 };
       const bucketLabel = { failed: 'failed', warn: 'warn', partial_only: 'partial build', not_run: 'not run', passed: 'pass' };
-      [...(testInfo.tests || [])].sort((a, b) => (bucketOrder[a.bucket] ?? 3) - (bucketOrder[b.bucket] ?? 3)).forEach(t => {
+      [...(testInfo.tests || [])].sort((a, b) => (bucketOrder[a.bucket] ?? 4) - (bucketOrder[b.bucket] ?? 4)).forEach(t => {
         const failed = t.bucket ? t.bucket === 'failed' : ['fail', 'error'].includes(t.status);
         const st = t.status || t.bucket
           ? '<span class="' + (failed ? 'fail-text' : t.bucket === 'warn' ? 'c-chg' : 'muted') + '" title="' + esc(t.status || '') + '">' + esc(t.bucket ? bucketLabel[t.bucket] : t.status) + '</span>'
@@ -336,15 +336,21 @@
     function untestedYaml() {
       const un = data.untested_new_columns || [];
       if (!un.length) return '';
-      const vals = (m, c) => {
-        const col = ((ddBy[m] || {}).columns || []).find(x => x.name === c) || {};
-        return (col.values || []).filter(v => v.value !== null).map(v => v.value);
+      const colOf = (m, c) => ((ddBy[m] || {}).columns || []).find(x => x.name === c) || {};
+      const vals = (m, c) => (colOf(m, c).values || []).filter(v => v.value !== null).map(v => v.value);
+      // Only what the report proves: the list is complete when the profile counts no more distinct values than are listed,
+      // and a column has no NULLs when the profile counted none. Anything else is left as a comment to check.
+      const checks = (m, c) => {
+        const col = colOf(m, c), prof = (col.profile || {}).ci || {}, v = vals(m, c), out = [], todo = [];
+        if (prof.nulls === 0) out.push('          - not_null'); else todo.push('          # controleer: not_null (the report does not show 0 NULLs)');
+        const q = x => "'" + String(x).replace(/'/g, "''") + "'";
+        if (v.length && typeof prof.distinct === 'number' && prof.distinct <= v.length) out.push('          - accepted_values:\n              values: [' + v.map(q).join(', ') + ']');
+        else if (v.length) todo.push('          # controleer: accepted_values (the report lists only the top ' + v.length + ' values, not all): [' + v.map(x => String(x).replace(/\s+/g, ' ')).join(', ') + ']');
+        return (out.length ? '\n' + out.join('\n') : ' []') + (todo.length ? '\n' + todo.join('\n') : '');
       };
-      const yaml = un.map(u => 'models:\n  - name: ' + u.model + '\n    columns:\n' + u.columns.map(c => {
-        const v = vals(u.model, c);
-        return '      - name: ' + c + '\n        data_tests:\n          - not_null' +
-          (v.length && v.length <= 10 ? '\n          - accepted_values:\n              values: [' + v.map(x => "'" + String(x).replace(/'/g, "''") + "'").join(', ') + ']' : '');
-      }).join('\n')).join('\n');
+      const yaml = un.map(u => 'models:\n  - name: ' + u.model + '\n    columns:\n' + u.columns.map(c =>
+        '      - name: ' + c + '\n        data_tests:' + checks(u.model, c)
+      ).join('\n')).join('\n');
       const noVals = un.some(u => u.columns.some(c => !vals(u.model, c).length));
       return '<details class="ddsame" data-testid="untested-yaml" open><summary>Suggested checks — paste into the model\'s yml</summary><pre class="diff">' + esc(yaml) + '</pre>' +
         (noVals ? '<p class="muted ddnote">Values seen in the build are not in this report yet; add <code>accepted_values</code> once you know them.</p>' : '') + '</details>';
@@ -389,7 +395,7 @@
       const win = data.ci_sample;
       const prodOnly = ddModels.reduce((s, m) => s + (m.rows_prod_only || 0) * sampleK(m), 0);
       const winTxt = win && (win.start || win.end)
-        ? 'The CI build holds event-time data from <b>' + esc(win.start || '…') + '</b> to <b>' + esc(win.end || 'today') + '</b> (dbt <code>--sample</code>); other rows exist only in prod and are not compared. Weekly or monthly totals that reach outside that period differ from prod for that reason alone.'
+        ? 'The CI build holds event-time data from <b>' + esc(win.start || '…') + '</b> up to, not including, <b>' + esc(win.end || 'today') + '</b> (dbt <code>--sample</code>); other rows exist only in prod and are not compared. Weekly or monthly totals that reach outside that period differ from prod for that reason alone.'
         : (prodOnly ? 'The CI build holds only part of prod: summed over these models, ' + fmtN(prodOnly) + ' prod rows are not in it and were not compared. The period it covers is not recorded in this report.' : '');
       el.innerHTML = '<ul class="pr-does" data-testid="pr-does">' + edited.map(line).join('') + '</ul><p data-testid="pr-does-downstream">' + downTxt + '</p>' +
         (winTxt ? '<p class="muted" data-testid="ci-window">' + winTxt + '</p>' : '');
