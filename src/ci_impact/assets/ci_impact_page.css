@@ -355,6 +355,13 @@ td a { color: var(--navy); text-decoration: none; } td a:hover { text-decoration
 .ddcode { background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 0.6rem 1rem; }
 .ddshow { white-space: nowrap; } .ddcols th:nth-child(2) { width: 22%; } .ddcols th:nth-child(3) { width: 14%; } .ddcols th:nth-child(4) { width: 8.5rem; }
 .ddcols .num { white-space: normal; }
+.ddprof { width: auto; min-width: 0; margin: 0.35rem 0 0.1rem; font-size: 0.8rem; border-collapse: collapse; }
+.ddprof th, .ddcols .ddprof td.num { white-space: nowrap; }
+.ddprof th { font-size: 0.68rem; text-transform: none; letter-spacing: 0; color: var(--grey); font-weight: 500; text-align: right; padding: 0.1rem 0 0.1rem 1.2rem; border: 0; background: none; }
+.ddprof th:first-child { text-align: left; padding-left: 0; font-style: italic; }
+.ddprof td { padding: 0.1rem 0 0.1rem 1.2rem !important; border: 0 !important; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ddprof td:first-child { text-align: left; padding-left: 0 !important; color: var(--grey); }
+.ddtr .ddold { text-decoration: none; } .ddtr, .ddval { font-variant-numeric: tabular-nums; } .ddval { margin-right: 0.5rem; white-space: nowrap; }
 .side-group { display: flex; justify-content: space-between; margin: 0.9rem 0.7rem 0.25rem; font-size: 0.7rem; letter-spacing: 0.08em; text-transform: uppercase; color: #8f9db3; }
 .side-group:first-child { margin-top: 0.2rem; } .side-group b { font-weight: 600; }
 .side-group[data-group="changed"] span { color: #e8a53a; } .side-group[data-group="not built"] span { color: #e57373; } .side-group[data-group="identical"] span { color: #7fbf8f; }

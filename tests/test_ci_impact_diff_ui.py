@@ -517,9 +517,11 @@ def test_model_without_column_code_falls_back_to_its_sql(base_url):
 
 
 def test_column_profile_shows_net_effect_of_the_change(page):
-    prof = page.locator("[data-testid=diff-profile]").all_inner_texts()
-    assert any("sum 47,340" in t and "47,802" in t for t in prof)  # unit_price prod → yours
-    assert any("NULL 0" in t and "6" in t for t in prof)
+    rows = [[td.inner_text() for td in tr.locator("td").all()] for tr in page.locator("[data-testid=diff-profile] tbody tr").all()]
+    sums = [r for r in rows if r[0] == "sum"]
+    # unit_price on the rows both sides have: prod → yours, with the change and its share.
+    assert sums and sums[0][1:] == ["47,023", "46,903", "−119.7 (−0.3%)"]
+    assert ["NULL", "0", "6"] == [r for r in rows if r[0] == "NULL"][0][:3]
 
 
 def test_build_times_and_drift_warning_are_visible(page):

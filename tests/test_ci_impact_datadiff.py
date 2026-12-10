@@ -789,8 +789,9 @@ def test_changed_column_carries_a_before_after_profile(con):
                      ci=("ci", "dim_item"), primary_key="item_no", dialect="duckdb")
     cols = {c["name"]: c for c in r["columns"]}
     prof = cols["color"]["profile"]
-    assert prof["prod"] == {"kind": "text", "n": 4, "distinct": 3, "nulls": 0}
-    assert prof["ci"]["distinct"] == 3 and prof["ci"]["n"] == 4
+    # Profiled over the rows both sides share by key: the row only one side has is left out.
+    assert prof["prod"]["n"] == prof["ci"]["n"] == r["rows_same"] + r["rows_changed"]
+    assert prof["basis"] == "matched"
     assert "profile" not in cols["price"]
 
 
@@ -1259,3 +1260,22 @@ def test_where_matching_nothing_on_new_model_is_an_error(con):
     r = D.diff_model(runner(con), model="dim_item", prod=None, ci=("ci", "dim_item"),
                      primary_key="item_no", dialect="duckdb", where="item_no > 99")
     assert r["status"] == "error" and "matched no rows" in r["error"]
+
+
+def test_profile_compares_only_rows_both_sides_have(con):
+    # CI holds 2 of prod's 10 rows (a partial build): sums must cover those 2 rows on both sides.
+    con.execute("create table prod.part as select i as id, i * 10.0 as amt from range(10) r(i)")
+    con.execute("create table ci.part as select i as id, i * 10.0 + 1 as amt from range(2) r(i)")
+    r = D.diff_model(runner(con), model="part", prod=("prod", "part"), ci=("ci", "part"), primary_key="id", dialect="duckdb")
+    prof = {c["name"]: c for c in r["columns"]}["amt"]["profile"]
+    assert (prof["prod"]["n"], prof["prod"]["sm"], prof["ci"]["sm"]) == (2, 10.0, 12.0)
+
+
+def test_added_column_lists_its_values_in_the_build(con):
+    con.execute("create table prod.nc as select i as id from range(5) r(i)")
+    con.execute("create table ci.nc as select i as id, case when i < 3 then 2 else 3 end as doc_type from range(5) r(i)")
+    r = D.diff_model(runner(con), model="nc", prod=("prod", "nc"), ci=("ci", "nc"), primary_key="id", dialect="duckdb")
+    col = {c["name"]: c for c in r["columns"]}["doc_type"]
+    assert col["status"] == "added"
+    assert col["values"] == [{"value": "2", "rows": 3}, {"value": "3", "rows": 2}]
+    assert col["profile"]["prod"] is None and col["profile"]["ci"]["sm"] == 12.0

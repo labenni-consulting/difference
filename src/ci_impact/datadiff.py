@@ -486,7 +486,13 @@ def _diff_model(
                                kinds=("changed", "added") if ci_partial else ("changed", "added", "removed"))
         for cr in [c for c in col_rows if c["status"] == "changed" and c.get("changed_rows")][:MAX_TRANSITION_COLUMNS]:
             cr["transitions"] = _transitions(run, prod_src, ci_src, keys, shared, cr["name"])
-            cr["profile"] = _profile_pair(run, prod_src, ci_src, cr["name"], cr["type_prod"], cr["type_ci"])
+            cr["profile"] = _profile_pair(run, prod_src, ci_src, keys, cr["name"], cr["type_prod"], cr["type_ci"])
+        # A new column has nothing to compare against: show what your build put in it.
+        for cr in [c for c in col_rows if c["status"] == "added"][:MAX_TRANSITION_COLUMNS]:
+            cr["values"] = _top_values(run, ci_src, cr["name"])
+            prof = _profile(run, ci_src, cr["name"], cr["type_ci"] or "")
+            if prof:
+                cr["profile"] = {"prod": None, "ci": prof}
         out["built"] = _built_at(run, prod, ci, ignored)
         schema_changed = bool(added_cols or removed_cols) or any(_type_changed(shared, c) for c in shared)
         if (out["rows_changed"] or out["rows_added"] or out["rows_removed"]
@@ -650,9 +656,24 @@ def _profile(run: Run, src: str, col: str, data_type: str) -> dict[str, Any] | N
         return None
 
 
-def _profile_pair(run: Run, prod_src: str, ci_src: str, col: str, type_prod: str | None, type_ci: str | None) -> dict[str, Any] | None:
-    p, c = _profile(run, prod_src, col, type_prod or ""), _profile(run, ci_src, col, type_ci or "")
-    return {"prod": p, "ci": c} if p and c and p["kind"] == c["kind"] else None
+def _profile_pair(
+    run: Run, prod_src: str, ci_src: str, keys: list[str], col: str, type_prod: str | None, type_ci: str | None,
+) -> dict[str, Any] | None:
+    """Profile both sides over the rows they share by key, so a CI build that holds part of the data compares like with like."""
+    both = f"from {prod_src} p join {ci_src} c on {_join(keys)} where p.{q(keys[0])} is not null"
+    p = _profile(run, f"(select p.{q(col)} {both})", col, type_prod or "")
+    c = _profile(run, f"(select c.{q(col)} {both})", col, type_ci or "")
+    return {"prod": p, "ci": c, "basis": "matched"} if p and c and p["kind"] == c["kind"] else None
+
+
+def _top_values(run: Run, src: str, col: str) -> list[dict[str, Any]]:
+    """Most common values of one column on one side (a new column's contents)."""
+    sql = (f"select cast({q(col)} as text) as v, count(*) as n from {src} s "
+           f"group by 1 order by 2 desc, 1 limit {TRANSITIONS_PER_COLUMN}")
+    try:
+        return [{"value": r["v"], "rows": int(r["n"])} for r in run(sql)]
+    except Exception:  # noqa: BLE001 — a missing breakdown must not hide the diff itself
+        return []
 
 
 def _built_at(run: Run, prod: tuple[str, str], ci: tuple[str, str], ignored: dict[str, str]) -> dict[str, Any] | None:

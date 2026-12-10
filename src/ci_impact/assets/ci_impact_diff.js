@@ -106,7 +106,15 @@
           [['modified', 'show modified columns'], ['all', 'show all columns']].map(([v, l]) =>
             '<label class="ddchip' + (state.cols === v ? ' on' : '') + '"><input type="radio" name="dd-cols" value="' + v + '"' + (state.cols === v ? ' checked' : '') + '> ' + l + '</label>').join('') + '</span>' +
           (state.column ? '<button type="button" class="ddchip on" id="dd-clear-col">' + esc(state.column) + (state.trans ? ' ' + esc(state.trans.label) : '') + ' ✕</button>' : '') + '</div>';
-        if (!all.length) return h + '<p class="muted">No sample rows.</p>';
+        if (!all.length) {
+          const only = (m.columns || []).filter(c => c.status === 'added' || c.status === 'removed');
+          if (!(m.rows_changed || m.rows_added || m.rows_removed) && only.length)
+            return h + '<p class="muted" data-testid="diff-rows-schema-only">No row differs on the columns both sides have. ' +
+              only.map(c => '<code>' + esc(c.name) + '</code>').join(', ') + (only.length > 1 ? ' are ' : ' is ') +
+              (only.every(c => c.status === 'added') ? 'new' : only.every(c => c.status === 'removed') ? 'dropped' : 'new or dropped') +
+              ', so there is no prod value to compare' + (only.some(c => (c.values || []).length) ? ' — what your build puts in it is under Columns above.' : '.') + '</p>';
+          return h + '<p class="muted">No sample rows.</p>';
+        }
         h += '<div class="dd-scroll rows"><table class="ddrows" data-testid="diff-rows"><thead><tr><th>' + esc(m.key || 'key') + '</th>' +
           cols.map(c => '<th><code>' + esc(c) + '</code>' + (colStatus[c] === 'added' ? ' <span class="chip new">new column</span>' : colStatus[c] === 'removed' ? ' <span class="chip red">dropped</span>' : '') + '</th>').join('') +
           schemaCols.map(c => '<th class="ddschemacol"><code>' + esc(c) + '</code> <span class="chip ' + (colStatus[c] === 'removed' ? 'red">dropped' : 'new">new column') + '</span></th>').join('') + sameCols.map(c => '<th class="ddsamecol"><code>' + esc(c) + '</code></th>').join('') + (withOther ? '<th>other columns</th>' : '') + '</tr></thead><tbody>';
@@ -119,15 +127,38 @@
       }
 
       const num = v => v === null || v === undefined ? '—' : Math.abs(v) >= 1000 ? Math.round(v).toLocaleString('en-US') : String(Math.round(v * 100) / 100);
+      // A value as text: numbers get thousands separators and at most 2 decimals, the rest stays as it is.
+      const showVal = v => {
+        if (v === null || v === undefined) return 'NULL';
+        const n = typeof v === 'number' ? v : (/^-?\d+(\.\d+)?$/.test(String(v)) ? Number(v) : NaN);
+        return isNaN(n) ? String(v) : n.toLocaleString('en-US', { maximumFractionDigits: 2 });
+      };
+      // How the column looks on each side, as a small table: only the measures that differ.
       function profileHtml(c) {
-        const pr = c.profile; if (!pr) return '';
-        const a = pr.prod, b = pr.ci, bits = [];
-        const arrow = (x, y) => '<span class="ddold">' + x + '</span><span class="ddarrow">→</span><span class="ddnew">' + y + '</span>';
-        if (a.kind === 'bool') bits.push('true ' + arrow((100 * a.true / (a.n || 1)).toFixed(1) + '%', (100 * b.true / (b.n || 1)).toFixed(1) + '%'));
-        else if (a.kind === 'number') [['sum', 'sm'], ['avg', 'av'], ['min', 'mn'], ['max', 'mx']].forEach(([l, k]) => { if (a[k] !== b[k]) bits.push(l + ' ' + arrow(num(a[k]), num(b[k]))); });
-        else if (a.distinct !== b.distinct) bits.push('distinct values ' + arrow(fmt(a.distinct), fmt(b.distinct)));
-        if (a.nulls !== b.nulls) bits.push('NULL ' + arrow(fmt(a.nulls), fmt(b.nulls)));
-        return bits.length ? '<div class="ddprofile" data-testid="diff-profile" title="how the whole column looks on each side (prod → yours)">column now: ' + bits.join(' · ') + '</div>' : '';
+        const pr = c.profile; if (!pr || !pr.ci) return '';
+        const a = pr.prod, b = pr.ci, rows = [];
+        const pct = (x, n) => (100 * x / (n || 1)).toFixed(1) + '%';
+        const delta = (x, y) => {
+          if (typeof x !== 'number' || typeof y !== 'number' || x === y) return '';
+          const d = y - x, r = x ? 100 * Math.abs(d / x) : null;
+          const rel = r === null ? '' : ' (' + (d > 0 ? '+' : '−') + (r < 0.1 ? '<0.1' : r < 10 ? r.toFixed(1) : r.toFixed(0)) + '%)';
+          return '<span class="' + (d > 0 ? 'c-add' : 'c-rem') + '">' + (d > 0 ? '+' : '−') + num(Math.abs(d)) + rel + '</span>';
+        };
+        const add = (label, x, y, fx) => { if (!a || x !== y) rows.push([label, a ? fx(x) : '', fx(y), a ? delta(x, y) : '']); };
+        if (b.kind === 'bool') add('true', a && a.true, b.true, v => v == null ? '—' : fmt(v) + ' <span class="muted">(' + pct(v, (a && v === a.true ? a : b).n) + ')</span>');
+        else if (b.kind === 'number') [['sum', 'sm'], ['average', 'av'], ['min', 'mn'], ['max', 'mx']].forEach(([l, k]) => add(l, a && a[k], b[k], num));
+        else add('distinct values', a && a.distinct, b.distinct, fmt);
+        if (!a || a.nulls !== b.nulls) add('NULL', a && a.nulls, b.nulls, fmt);
+        if (!rows.length) return '';
+        const basis = a ? (pr.basis === 'matched' ? 'on the ' + fmt(b.n) + ' rows in both' : 'whole column') : 'in your build, ' + fmt(b.n) + ' rows';
+        return '<table class="ddprof" data-testid="diff-profile"><thead><tr><th>' + esc(basis) + '</th>' + (a ? '<th>prod</th>' : '') + '<th>yours</th>' + (a ? '<th>change</th>' : '') + '</tr></thead><tbody>' +
+          rows.map(r => '<tr><td>' + r[0] + '</td>' + (a ? '<td class="num">' + r[1] + '</td>' : '') + '<td class="num">' + r[2] + '</td>' + (a ? '<td class="num">' + r[3] + '</td>' : '') + '</tr>').join('') + '</tbody></table>';
+      }
+      // A new column's most common values in your build.
+      function valuesHtml(m, c) {
+        if (!(c.values || []).length) return '';
+        return '<div class="ddtrans" data-testid="diff-new-values"><span class="muted">values:</span> ' + c.values.map(v =>
+          '<span class="ddval"><span class="ddnew">' + esc(showVal(v.value)) + '</span> <span class="muted">× ' + est(m, v.rows) + '</span></span>').join(' ') + '</div>';
       }
       function builtHtml(m) {
         if (m.status === 'new' || m.status === 'no_key') return '';
@@ -165,12 +196,12 @@
               (c.to_empty ? '<div class="c-rem" title="became NULL or UNKNOWN / NONE / N/A / INVALID">' + fmt(c.to_empty) + ' became empty</div>' : '');
             const trs = (c.transitions || []).length ? '<div class="ddtrans" data-testid="diff-transitions">' + c.transitions.map(t =>
               '<button type="button" class="ddtr' + (state.trans && state.trans.col === c.name && state.trans.old === t.old && state.trans.new === t.new ? ' on' : '') +
-              '" data-col="' + esc(c.name) + '" data-old="' + esc(t.old === null ? '' : t.old) + '" data-new="' + esc(t.new === null ? '' : t.new) + '" data-null-old="' + (t.old === null ? 1 : 0) + '" data-null-new="' + (t.new === null ? 1 : 0) + '"><span class="ddold">' + esc(t.old === null ? 'NULL' : t.old) + '</span><span class="ddarrow">→</span><span class="ddnew">' + esc(t.new === null ? 'NULL' : t.new) + '</span> <span class="muted">' + est(m, t.rows) + '</span></button>').join(' ') + '</div>' : '';
+              '" data-col="' + esc(c.name) + '" data-old="' + esc(t.old === null ? '' : t.old) + '" data-new="' + esc(t.new === null ? '' : t.new) + '" data-null-old="' + (t.old === null ? 1 : 0) + '" data-null-new="' + (t.new === null ? 1 : 0) + '"><span class="ddold">' + esc(showVal(t.old)) + '</span><span class="ddarrow">→</span><span class="ddnew">' + esc(showVal(t.new)) + '</span> <span class="muted">× ' + est(m, t.rows) + '</span></button>').join(' ') + '</div>' : '';
             const ai = c.ai_explanation ? '<div class="ddcol-ai" data-testid="diff-col-ai">' + fmtAi(c.ai_explanation) + '</div>' : '';
             const cause = (c.caused_by || []).length ? '<div class="ddcause">← ' + c.caused_by.map(x => '<code>' + esc(x) + '</code>').join(', ') + '</div>' : '';
             const act = c.status === 'changed' ? '<button type="button" class="ddshow">' + (state.column === c.name ? 'show all rows' : 'show rows →') + '</button>' : '';
             return '<tr class="ddcolrow' + (c.status === 'changed' ? ' click' : '') + (state.column === c.name ? ' sel' : '') + '" data-col="' + esc(c.name) +
-              '"><td><code>' + esc(c.name) + '</code>' + ai + trs + profileHtml(c) + cause + '</td><td>' + chip + type + '</td><td class="num">' + what + '</td><td>' + act + '</td></tr>';
+              '"><td><code>' + esc(c.name) + '</code>' + ai + trs + valuesHtml(m, c) + profileHtml(c) + cause + '</td><td>' + chip + type + '</td><td class="num">' + what + '</td><td>' + act + '</td></tr>';
           }).join('') + '</tbody></table>';
         }
         if (ign.length) h += '<p class="ddsame muted" data-testid="diff-ignored">' + ign.length + ' ignored: ' + ign.map(c => esc(c.name) + ' <span title="' + esc(c.reason || '') + '">(' + esc((c.reason || '').split(' (')[0]) + ')</span>').join(', ') + '</p>';
