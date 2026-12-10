@@ -109,7 +109,12 @@
         if (d.status === 'identical') return { cls: 'identical', label: 'identical' };
         const rows = ddRows(d);
         if (d.status === 'no_key' && !rows) return { cls: 'changed', label: 'no key' };
-        return { cls: 'changed', label: rows ? (sampleK(d) > 1 ? '≈' : '') + fmtN(rows) + ' rows' : 'schema change' };
+        if (rows) return { cls: 'changed', label: (sampleK(d) > 1 ? '≈' : '') + fmtN(rows) + ' rows' };
+        // No row differs: say which schema change it was, so "0 rows" does not read as "nothing happened".
+        const cols = d.columns || [], nAdd = cols.filter(c => c.status === 'added').length, nRem = cols.filter(c => c.status === 'removed').length;
+        const typed = cols.some(c => c.status === 'changed');
+        const bits = [nAdd ? (nAdd > 1 ? nAdd + ' new columns' : 'new column') : '', nRem ? (nRem > 1 ? nRem + ' dropped columns' : 'dropped column') : ''].filter(Boolean);
+        return { cls: 'changed', label: bits.length && !typed ? bits.join(', ') + ', rows equal' : 'schema change' };
       }
       const sk = ddSkipBy[n];
       if (sk) {
@@ -516,13 +521,13 @@
         [...removed].forEach(c => {
           t += '<tr><td><span class="chip red">removed</span></td><td><code class="ddold">' + esc(c) + '</code></td><td class="muted">—</td><td class="muted">removed from model</td></tr>';
         });
-        otherEdges.slice(0, Math.max(0, 50 - addedEdges.length - removed.size)).forEach(e => {
-          t += '<tr><td class="muted">unchanged</td><td><code>' + esc(e.output_column) + '</code></td><td><code>' + esc(e.source_table + '.' + e.source_column) + '</code></td><td>' + esc(e.transformation) + '</td></tr>';
-        });
-        const shownCount = addedEdges.length + removed.size + Math.min(otherEdges.length, Math.max(0, 50 - addedEdges.length - removed.size));
-        const totalCount = edges.length + removed.size;
-        if (totalCount > shownCount) t += '<tr><td colspan="4" class="muted">+' + (totalCount - shownCount) + ' more…</td></tr>';
         t += '</tbody></table>';
+        // Unchanged columns stay out of the way: one closed line, their lineage inside.
+        if (otherEdges.length) {
+          t += '<details class="ddsame muted" data-testid="lineage-unchanged"><summary>' + otherEdges.length + ' unchanged columns</summary><table><tbody>' +
+            otherEdges.slice(0, 200).map(e => '<tr><td><code>' + esc(e.output_column) + '</code></td><td><code>' + esc(e.source_table + '.' + e.source_column) + '</code></td><td>' + esc(e.transformation) + '</td></tr>').join('') +
+            (otherEdges.length > 200 ? '<tr><td colspan="3" class="muted">+' + (otherEdges.length - 200) + ' more…</td></tr>' : '') + '</tbody></table></details>';
+        }
         det.innerHTML += t;
         card.appendChild(det);
         columnsRoot.appendChild(card);

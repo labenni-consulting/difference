@@ -102,6 +102,17 @@
         return h + '<p class="muted ddnote">First ' + fmt(rs.length) + ' of ' + fmt((m.rows_same || 0) + (m.rows_changed || 0)) + ' rows in both, by key' + ((m.sampled && m.sampled.keep_one_in) > 1 ? ' (key sample)' : '') + '.</p></div>';
       }
 
+      // Why a new or dropped column has no changed rows, for when there is no sample of its values.
+      function schemaNoteHtml(m, empty) {
+        const only = (m.columns || []).filter(c => c.status === 'added' || c.status === 'removed');
+        if (!only.length) return '';
+        const names = only.map(c => '<code>' + esc(c.name) + '</code>').join(', ');
+        const word = only.every(c => c.status === 'added') ? 'new' : only.every(c => c.status === 'removed') ? 'dropped' : 'new or dropped';
+        return '<p class="dd-warn" data-testid="diff-rows-schema-only">' + (empty ? 'No row differs on the columns both sides have. ' : '') + names + (only.length > 1 ? ' are ' : ' is ') + word +
+          ': one side has no value for it, so no row counts as changed and this table cannot show it. ' +
+          'This report has no sample of its values; a newer CI run lists them here.</p>';
+      }
+
       function rowsHtml(m) {
         const all = m.rows || [];
         const q = state.q.trim().toLowerCase();
@@ -127,7 +138,7 @@
           [['modified', 'show modified columns'], ['all', 'show all columns']].map(([v, l]) =>
             '<label class="ddchip' + (state.cols === v ? ' on' : '') + '"><input type="radio" name="dd-cols" value="' + v + '"' + (state.cols === v ? ' checked' : '') + '> ' + l + '</label>').join('') + '</span>' +
           (state.column ? '<button type="button" class="ddchip on" id="dd-clear-col">' + esc(state.column) + (state.trans ? ' ' + esc(state.trans.label) : '') + ' ✕</button>' : '') + '</div>';
-        if (!all.length) return h + (schemaRowsHtml(m, q) || '<p class="muted">No sample rows.</p>');
+        if (!all.length) return h + (schemaRowsHtml(m, q) || schemaNoteHtml(m, true) || '<p class="muted">No sample rows.</p>');
         h += '<div class="dd-scroll rows"><table class="ddrows" data-testid="diff-rows"><thead><tr><th>' + esc(m.key || 'key') + '</th>' +
           cols.map(c => '<th><code>' + esc(c) + '</code>' + (colStatus[c] === 'added' ? ' <span class="chip new">new column</span>' : colStatus[c] === 'removed' ? ' <span class="chip red">dropped</span>' : '') + '</th>').join('') +
           schemaCols.map(c => '<th class="ddschemacol"><code>' + esc(c) + '</code> <span class="chip ' + (colStatus[c] === 'removed' ? 'red">dropped' : 'new">new column') + '</span></th>').join('') + sameCols.map(c => '<th class="ddsamecol"><code>' + esc(c) + '</code></th>').join('') + (withOther ? '<th>other columns</th>' : '') + '</tr></thead><tbody>';
@@ -136,7 +147,7 @@
         h += '</tbody></table></div>';
         const total = (m.rows_changed || 0) + (m.rows_added || 0) + (m.rows_removed || 0);
         if (total > all.length) h += '<p class="muted ddnote">First ' + fmt(all.length) + ' of ' + fmt(total) + ' differing rows, by key.</p>';
-        return h + schemaRowsHtml(m, q);
+        return h + (schemaRowsHtml(m, q) || schemaNoteHtml(m, false));
       }
 
       const num = v => v === null || v === undefined ? '—' : Math.abs(v) >= 1000 ? Math.round(v).toLocaleString('en-US') : String(Math.round(v * 100) / 100);
@@ -183,6 +194,13 @@
           (gap > 24 ? ' <span class="dd-sample" data-testid="diff-drift">⚠ ' + Math.round(gap) + ' h apart — some differences may be newer source data, not your change</span>' : '');
       }
 
+      function schemaColNote(m, c) {
+        if (c.status !== 'added' && c.status !== 'removed') return '';
+        const side = c.status === 'added' ? 'Prod does not have this column' : 'Your build no longer has this column';
+        const where = (m.schema_rows || []).length ? 'its values per row are under Rows below' : 'this report has no sample of its values';
+        return '<div class="ddschema-note" data-testid="diff-col-schema-note">' + side + ', so there is nothing to compare: it counts as changed on no row, and ' + where + '.</div>';
+      }
+
       function columnsHtml(m) {
         const allCols = m.columns || [];
         const keyCols = allCols.filter(c => c.status === 'key').map(c => c.name);
@@ -204,7 +222,7 @@
               ? ' <span class="ddold">' + esc(c.type_prod) + '</span><span class="ddarrow">→</span><span class="ddnew">' + esc(c.type_ci) + '</span>'
               : (c.type_ci || c.type_prod ? ' <span class="muted">' + esc(c.type_ci || c.type_prod) + '</span>' : '');
             const chip = c.status === 'added' ? '<span class="chip new">new column</span>' : c.status === 'removed' ? '<span class="chip red">dropped</span>' : '<span class="chip changed">value changed</span>';
-            const what = c.status === 'added' ? '<span class="muted">all rows</span>' : c.status === 'removed' ? '<span class="c-rem">all rows</span>' :
+            const what = c.status === 'added' ? '<span class="muted">all rows</span><div class="muted ddsub">not compared</div>' : c.status === 'removed' ? '<span class="c-rem">all rows</span><div class="muted ddsub">not compared</div>' :
               '<span class="c-chg">' + est(m, c.changed_rows) + '</span>' + (c.pct_same != null ? ' <span class="muted">(' + (100 - c.pct_same).toFixed(1) + '%)</span>' : '') +
               (c.to_empty ? '<div class="c-rem" title="became NULL or UNKNOWN / NONE / N/A / INVALID">' + fmt(c.to_empty) + ' became empty</div>' : '');
             const trs = (c.transitions || []).length ? '<div class="ddtrans" data-testid="diff-transitions">' + c.transitions.map(t =>
@@ -214,7 +232,7 @@
             const cause = (c.caused_by || []).length ? '<div class="ddcause">← ' + c.caused_by.map(x => '<code>' + esc(x) + '</code>').join(', ') + '</div>' : '';
             const act = c.status === 'changed' ? '<button type="button" class="ddshow">' + (state.column === c.name ? 'show all rows' : 'show rows →') + '</button>' : '';
             return '<tr class="ddcolrow' + (c.status === 'changed' ? ' click' : '') + (state.column === c.name ? ' sel' : '') + '" data-col="' + esc(c.name) +
-              '"><td><code>' + esc(c.name) + '</code>' + ai + trs + valuesHtml(m, c) + profileHtml(c) + cause + '</td><td>' + chip + type + '</td><td class="num">' + what + '</td><td>' + act + '</td></tr>';
+              '"><td><code>' + esc(c.name) + '</code>' + schemaColNote(m, c) + ai + trs + valuesHtml(m, c) + profileHtml(c) + cause + '</td><td>' + chip + type + '</td><td class="num">' + what + '</td><td>' + act + '</td></tr>';
           }).join('') + '</tbody></table>';
         }
         if (ign.length) h += '<p class="ddsame muted" data-testid="diff-ignored">' + ign.length + ' ignored: ' + ign.map(c => esc(c.name) + ' <span title="' + esc(c.reason || '') + '">(' + esc((c.reason || '').split(' (')[0]) + ')</span>').join(', ') + '</p>';
@@ -323,7 +341,9 @@
         const deltaSub = m.rows_added || m.rows_removed
           ? '<div class="muted">' + (m.rows_added ? '<span class="c-add">+' + est(m, m.rows_added) + '</span> ' : '') + (m.rows_removed ? '<span class="c-rem">−' + est(m, m.rows_removed) + '</span>' : '') + '</div>' : '';
         return '<div class="kpi-row"><div class="kpi"><div class="lbl">rows prod → build</div><div class="val sm">' + fmt(m.rows_prod) + ' → ' + fmt(m.rows_ci) + '</div></div>' +
-          '<div class="kpi"><div class="lbl">rows changed</div><div class="val ' + (impact(m) ? 'c-chg' : '') + '">' + est(m, diffRows(m)) + share + '</div>' + deltaSub + '</div>' +
+          '<div class="kpi"><div class="lbl">rows changed</div><div class="val ' + (impact(m) ? 'c-chg' : '') + '">' + est(m, diffRows(m)) + share + '</div>' + deltaSub +
+            (cc('added') || cc('removed') ? '<div class="muted ddsub" data-testid="diff-kpi-schema-note">not counted: ' + [cc('added') ? cc('added') + ' new' : '', cc('removed') ? cc('removed') + ' dropped' : ''].filter(Boolean).join(', ') +
+              (cc('added') + cc('removed') > 1 ? ' columns' : ' column') + ' — prod has no value to compare</div>' : '') + '</div>' +
           '<div class="kpi"><div class="lbl">columns</div><div class="val"><span class="cc-add">+' + cc('added') + '</span> <span class="cc-rem">−' + cc('removed') + '</span> <span class="cc-chg">~' + cc('changed') + '</span></div></div>' +
           '<div class="kpi"><div class="lbl">' + (m.matched_by === 'row' ? 'compared as whole rows' : 'unchanged') + '</div><div class="val">' + cc('same') + ' <span class="muted sm">columns</span></div></div></div>' +
           bar(m, false) + '<p class="ddlegend ddnums">' + est(m, m.rows_same) + ' same' +

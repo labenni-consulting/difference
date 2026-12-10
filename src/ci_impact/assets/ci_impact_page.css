@@ -434,3 +434,4 @@ td a { color: var(--navy); text-decoration: none; } td a:hover { text-decoration
   .lin-svg.focus .lin-edge.near { stroke: #e6e9ef; }
 }
 .ddschema { margin-top: 0.8rem; } .ddschema-lead { margin: 0 0 0.4rem; font-size: 0.9rem; }
+.ddschema-note { font-size: 0.84rem; color: var(--grey); margin: 0.2rem 0; } .ddsub { font-size: 0.75rem; }

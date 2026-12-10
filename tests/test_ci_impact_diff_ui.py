@@ -270,6 +270,9 @@ def test_column_lineage_only_shown_when_fields_changed(page):
     assert page.locator("details#columns").is_visible()
     txt = page.locator("#columns-root [data-model=dim_item]").inner_text()
     assert "added" in txt and "is_outlet" in txt
+    rows = page.locator("#columns-root [data-model=dim_item] > details > table tbody tr").all_inner_texts()
+    assert rows and all("unchanged" not in r for r in rows)  # only changed columns in the table
+    assert not page.locator("#columns-root [data-model=dim_item] [data-testid=lineage-unchanged]").evaluate("e => e.open")
 
 
 def test_disabled_block_shows_reason(base_url):
@@ -1213,3 +1216,12 @@ def test_rows_panel_shows_the_new_columns_values_on_rows_both_sides_have(page):
     assert "new column" in box.locator("thead").inner_text()
     assert box.locator("tbody tr").count() > 0
     assert not page.errors, page.errors
+
+
+def test_columns_section_explains_a_new_column_is_not_compared(page):
+    note = page.locator("[data-testid=diff-col-schema-note]").first.inner_text()
+    assert "nothing to compare" in note and "under Rows below" in note
+
+
+def test_rows_changed_kpi_says_new_columns_are_not_counted(page):
+    assert "not counted: 1 new column" in page.locator("[data-testid=diff-kpi-schema-note]").inner_text()
