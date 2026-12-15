@@ -10,7 +10,8 @@ from pathlib import Path
 
 ROOT = Path(os.environ.get("CI_IMPACT_ROOT") or Path.cwd())
 
-from .datadiff import build_datadiff_payload, lit, volatile_columns
+from .datadiff import build_datadiff_payload, volatile_columns
+from .duckdb_attach import attach_ci, attach_prod, prod_catalog_name
 from .testdiff import scrub_dsn
 from .keys import key_resolver
 from .manifest import _node_by_name, node_meta
@@ -125,30 +126,25 @@ def _build_duckdb(
     prod_prefix = cfg.get("prod_schema_prefix", "dbt_prod")
     ci_prefix = cfg.get("duckdb_schema_prefix", "dbt_local")
     try:
-        conn.execute(f"ATTACH {lit(str(duckdb_path))} AS ci_db (READ_ONLY)")
-        prod_catalogs: list[str] = []
-        pg_err: str | None = None
-        if dsn:
-            try:
-                conn.execute("INSTALL postgres; LOAD postgres;")
-                conn.execute(f"ATTACH {lit(dsn)} AS prod_pg (TYPE POSTGRES, READ_ONLY)")
-                prod_catalogs.append("prod_pg")
-            except Exception as exc:  # noqa: BLE001
-                pg_err = scrub_dsn(str(exc), dsn)
-        if prod_duckdb_path and prod_duckdb_path.exists():
-            conn.execute(f"ATTACH {lit(str(prod_duckdb_path))} AS prod_cache (READ_ONLY)")
-            prod_catalogs.append("prod_cache")
+        ci_cat = attach_ci(conn, duckdb_path)
+        prod_catalogs, pg_err = attach_prod(
+            conn,
+            pg_dsn=dsn,
+            prod_duckdb_path=prod_duckdb_path,
+            alias=prod_catalog_name(cfg, baseline, ci_cat),
+        )
+        pg_err = scrub_dsn(pg_err, dsn) if pg_err and dsn else pg_err
         if not prod_catalogs:
             reason = pg_err or "no prod source (no pg dsn or prod duckdb cache)"
             return {"enabled": False, "reason": reason, "models": [], "skipped": []}
 
         def relation_for(name: str):
             ci = pg_schema_table(current, name, ci_prefix)
-            if ci is None or not _duckdb_relation_exists(conn, "ci_db", *ci):
+            if ci is None or not _duckdb_relation_exists(conn, ci_cat, *ci):
                 raise RuntimeError(
                     "no built table found for this model (slim-CI did not build it, or run it in your personal schema first) — cannot diff"
                 )
-            ci_rel = ("ci_db", ci[0], ci[1])
+            ci_rel = (ci_cat, ci[0], ci[1])
             prod_base = pg_schema_table(baseline, name, prod_prefix)
             prod_rel = None
             if prod_base is not None:

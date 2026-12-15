@@ -1,0 +1,79 @@
+"""Attach the CI DuckDB build and its prod source under the catalog names its views use.
+
+A DuckDB view stores its query with fully qualified relation names. dbt-duckdb names
+the build's own catalog after the file stem (``/ci-handoff/ci.duckdb`` -> ``ci``) and
+deferred parents keep the prod database name (``vantilburg_dwh``). A view read through
+another alias fails with ``Catalog "..." does not exist``, so both files are attached
+under the names the build used.
+"""
+from __future__ import annotations
+
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+from .datadiff import lit
+
+# DuckDB's own catalogs: attaching a file under one of these names fails.
+_RESERVED = {"memory", "system", "temp", "main"}
+
+
+def _q(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def ci_catalog_name(duckdb_path: Path) -> str:
+    """The catalog dbt-duckdb gave the build file: its stem (``ci_db`` if that is unusable)."""
+    stem = Path(duckdb_path).stem
+    return stem if stem and stem.lower() not in _RESERVED else "ci_db"
+
+
+def prod_catalog_name(cfg: dict[str, Any], baseline: dict[str, Any], ci_catalog: str) -> str | None:
+    """The catalog deferred relations point at: ``duckdb_prod_catalog`` or the prod manifest's database."""
+    name = cfg.get("duckdb_prod_catalog")
+    if not name:
+        dbs = Counter(
+            n.get("database")
+            for n in (baseline.get("nodes") or {}).values()
+            if n.get("resource_type") in {"model", "seed", "snapshot"} and n.get("database")
+        )
+        name = dbs.most_common(1)[0][0] if dbs else None
+    if not name or str(name).lower() in _RESERVED or str(name).lower() == ci_catalog.lower():
+        return None
+    return str(name)
+
+
+def attach_ci(conn: Any, duckdb_path: Path) -> str:
+    name = ci_catalog_name(duckdb_path)
+    conn.execute(f"ATTACH {lit(str(duckdb_path))} AS {_q(name)} (READ_ONLY)")
+    return name
+
+
+def attach_prod(
+    conn: Any,
+    *,
+    pg_dsn: str | None,
+    prod_duckdb_path: Path | None,
+    alias: str | None,
+) -> tuple[list[str], str | None]:
+    """Attach the prod cache and/or Postgres; returns (catalogs in lookup order, pg error).
+
+    The views' prod name (``alias``) goes to the cache when there is one, because the CI
+    build read its deferred parents from that file; otherwise to Postgres.
+    """
+    has_cache = bool(prod_duckdb_path and Path(prod_duckdb_path).exists())
+    pg_name = alias if alias and not has_cache else "prod_pg"
+    cache_name = alias if alias and has_cache else "prod_cache"
+    catalogs: list[str] = []
+    pg_err: str | None = None
+    if pg_dsn:
+        try:
+            conn.execute("INSTALL postgres; LOAD postgres;")
+            conn.execute(f"ATTACH {lit(pg_dsn)} AS {_q(pg_name)} (TYPE POSTGRES, READ_ONLY)")
+            catalogs.append(pg_name)
+        except Exception as exc:  # noqa: BLE001
+            pg_err = str(exc)
+    if has_cache:
+        conn.execute(f"ATTACH {lit(str(prod_duckdb_path))} AS {_q(cache_name)} (READ_ONLY)")
+        catalogs.append(cache_name)
+    return catalogs, pg_err
