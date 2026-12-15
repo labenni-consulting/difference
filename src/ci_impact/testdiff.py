@@ -27,12 +27,13 @@ from __future__ import annotations
 
 import re
 import threading
+import time
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 from pathlib import Path
 from typing import Any, Callable
 
 from .datadiff import _jsonable, clean_sql_diff, q
-from .duckdb_attach import attach_ci, attach_prod, prod_catalog_name
+from .duckdb_attach import attach_ci, attach_prod, connect, progress, prod_catalog_name
 
 Rel = tuple[str, str, str]  # (catalog, schema, table)
 Run = Callable[[str], list[dict[str, Any]]]
@@ -373,6 +374,7 @@ def build_test_diffs(
             tests.append({"name": node.get("name", uid), "unique_id": uid, "status": "skipped",
                           "reason": f"only the first {max_tests} changed tests are run"})
             continue
+        started = time.monotonic()
         try:
             tests.append(diff_test(
                 run, uid=uid, node=node, old_node=old_by_name.get(node.get("name", "")), index=index,
@@ -382,6 +384,7 @@ def build_test_diffs(
             ))
         except Exception as exc:  # noqa: BLE001 — one test must not sink the others
             tests.append({"name": node.get("name", uid), "unique_id": uid, "status": "error", "reason": scrub_dsn(str(exc), None)})
+        progress("testdiff", node.get("name", uid), started, tests[-1].get("status"))
     return {"enabled": True, "reason": None, "tests": tests}
 
 
@@ -403,9 +406,7 @@ def build(
     if not test_uids:
         return {"enabled": False, "reason": "no changed tests", "tests": []}
     try:
-        import duckdb
-
-        conn = duckdb.connect(":memory:")
+        conn = connect()
     except Exception as exc:  # noqa: BLE001
         return {"enabled": False, "reason": str(exc), "tests": []}
     try:

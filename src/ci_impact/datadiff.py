@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import functools
 import re
+import sys
+import time
 from collections import deque
 from collections.abc import Callable
 from typing import Any
@@ -1144,6 +1146,12 @@ def build_datadiff_payload(
     ci_partial: bool = False,
 ) -> dict[str, Any]:
     def one(m: str) -> dict[str, Any]:
+        started = time.monotonic()
+        res = _one(m)
+        print(f"[datadiff] {m}: {time.monotonic() - started:.1f}s {res.get('status')}", file=sys.stderr, flush=True)
+        return res
+
+    def _one(m: str) -> dict[str, Any]:
         try:
             prod, ci = relation_for(m)
         except Exception as exc:  # noqa: BLE001 — a model that cannot be located must not sink the others

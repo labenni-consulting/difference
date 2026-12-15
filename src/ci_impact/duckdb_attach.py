@@ -8,6 +8,9 @@ under the names the build used.
 """
 from __future__ import annotations
 
+import os
+import sys
+import time
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -16,6 +19,28 @@ from .datadiff import lit
 
 # DuckDB's own catalogs: attaching a file under one of these names fails.
 _RESERVED = {"memory", "system", "temp", "main"}
+
+
+def connect() -> Any:
+    """In-memory DuckDB with a thread and memory cap.
+
+    Left alone, DuckDB sizes its thread pool from the host's cores; inside a container
+    capped by a CPU quota (``docker run --cpus``) that can livelock instead of slowing
+    down. ``CI_DUCKDB_THREADS`` (default 2) and ``CI_IMPACT_DUCKDB_MEMORY`` (default 4GB)
+    set the caps.
+    """
+    import duckdb
+
+    conn = duckdb.connect(":memory:")
+    threads = int(os.environ.get("CI_DUCKDB_THREADS") or 2)
+    conn.execute(f"SET threads = {max(threads, 1)}")
+    conn.execute(f"SET memory_limit = {lit(os.environ.get('CI_IMPACT_DUCKDB_MEMORY') or '4GB')}")
+    return conn
+
+
+def progress(kind: str, name: str, started: float, status: Any) -> None:
+    """One line per model or test on stderr, flushed at once: name, seconds, status."""
+    print(f"[{kind}] {name}: {time.monotonic() - started:.1f}s {status}", file=sys.stderr, flush=True)
 
 
 def _q(name: str) -> str:

@@ -71,3 +71,15 @@ def test_catalog_names(tmp_path):
     assert prod_catalog_name({"duckdb_prod_catalog": "dwh"}, baseline, "ci") == "dwh"
     assert prod_catalog_name({}, {}, "ci") is None
     assert prod_catalog_name({}, _manifest("ci", "s", ["a"]), "ci") is None
+
+
+def test_connect_caps_threads_and_memory(monkeypatch):
+    from ci_impact.duckdb_attach import connect
+
+    monkeypatch.setenv("CI_DUCKDB_THREADS", "3")
+    monkeypatch.setenv("CI_IMPACT_DUCKDB_MEMORY", "1GB")
+    conn = connect()
+    assert conn.execute("select current_setting('threads')").fetchone()[0] == 3
+    assert "953" in str(conn.execute("select current_setting('memory_limit')").fetchone()[0])  # 1GB = 953.6 MiB
+    monkeypatch.delenv("CI_DUCKDB_THREADS")
+    assert connect().execute("select current_setting('threads')").fetchone()[0] == 2

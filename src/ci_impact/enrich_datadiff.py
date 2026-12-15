@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(os.environ.get("CI_IMPACT_ROOT") or Path.cwd())
 
 from .datadiff import build_datadiff_payload, volatile_columns
-from .duckdb_attach import attach_ci, attach_prod, prod_catalog_name
+from .duckdb_attach import attach_ci, attach_prod, connect, prod_catalog_name
 from .testdiff import scrub_dsn
 from .keys import key_resolver
 from .manifest import _node_by_name, node_meta
@@ -118,9 +118,7 @@ def _build_duckdb(
     prod_duckdb_path: Path | None,
 ) -> dict:
     try:
-        import duckdb
-
-        conn = duckdb.connect(":memory:")
+        conn = connect()
     except Exception as exc:  # noqa: BLE001
         return {"enabled": False, "reason": str(exc), "models": [], "skipped": []}
     prod_prefix = cfg.get("prod_schema_prefix", "dbt_prod")
@@ -134,6 +132,7 @@ def _build_duckdb(
             alias=prod_catalog_name(cfg, baseline, ci_cat),
         )
         pg_err = scrub_dsn(pg_err, dsn) if pg_err and dsn else pg_err
+        print(f"[datadiff] attached ci={ci_cat} prod={prod_catalogs}", file=sys.stderr, flush=True)
         if not prod_catalogs:
             reason = pg_err or "no prod source (no pg dsn or prod duckdb cache)"
             return {"enabled": False, "reason": reason, "models": [], "skipped": []}
