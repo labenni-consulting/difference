@@ -411,7 +411,7 @@ def build(
     try:
         ci_catalog = None
         if duckdb_path and Path(duckdb_path).exists():
-            ci_catalog = attach_ci(conn, Path(duckdb_path))
+            ci_catalog = attach_ci(conn, Path(duckdb_path), current)
         timeout_s = float(cfg.get("test_diff_timeout_s", DEFAULT_TIMEOUT_S))
         timed_dsn = with_statement_timeout(dsn, timeout_s) if dsn else None
         prod_catalogs, pg_err = attach_prod(

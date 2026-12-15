@@ -22,29 +22,43 @@ def _q(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
-def ci_catalog_name(duckdb_path: Path) -> str:
-    """The catalog dbt-duckdb gave the build file: its stem (``ci_db`` if that is unusable)."""
+def _usable(name: Any) -> bool:
+    return bool(name) and str(name).lower() not in _RESERVED
+
+
+def _main_database(manifest: dict[str, Any]) -> str | None:
+    dbs = Counter(
+        n.get("database")
+        for n in (manifest.get("nodes") or {}).values()
+        if n.get("resource_type") in {"model", "seed", "snapshot"} and n.get("database")
+    )
+    return dbs.most_common(1)[0][0] if dbs else None
+
+
+def ci_catalog_name(duckdb_path: Path, current: dict[str, Any] | None = None) -> str:
+    """The catalog the build wrote its refs with.
+
+    The current manifest's database for a duckdb build, else the file stem (which
+    dbt-duckdb uses as the database name), else ``ci_db``.
+    """
+    if current and (current.get("metadata") or {}).get("adapter_type") == "duckdb":
+        db = _main_database(current)
+        if _usable(db):
+            return str(db)
     stem = Path(duckdb_path).stem
-    return stem if stem and stem.lower() not in _RESERVED else "ci_db"
+    return stem if _usable(stem) else "ci_db"
 
 
 def prod_catalog_name(cfg: dict[str, Any], baseline: dict[str, Any], ci_catalog: str) -> str | None:
     """The catalog deferred relations point at: ``duckdb_prod_catalog`` or the prod manifest's database."""
-    name = cfg.get("duckdb_prod_catalog")
-    if not name:
-        dbs = Counter(
-            n.get("database")
-            for n in (baseline.get("nodes") or {}).values()
-            if n.get("resource_type") in {"model", "seed", "snapshot"} and n.get("database")
-        )
-        name = dbs.most_common(1)[0][0] if dbs else None
-    if not name or str(name).lower() in _RESERVED or str(name).lower() == ci_catalog.lower():
+    name = cfg.get("duckdb_prod_catalog") or _main_database(baseline)
+    if not _usable(name) or str(name).lower() == ci_catalog.lower():
         return None
     return str(name)
 
 
-def attach_ci(conn: Any, duckdb_path: Path) -> str:
-    name = ci_catalog_name(duckdb_path)
+def attach_ci(conn: Any, duckdb_path: Path, current: dict[str, Any] | None = None) -> str:
+    name = ci_catalog_name(duckdb_path, current)
     conn.execute(f"ATTACH {lit(str(duckdb_path))} AS {_q(name)} (READ_ONLY)")
     return name
 

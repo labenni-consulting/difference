@@ -126,7 +126,7 @@ def _build_duckdb(
     prod_prefix = cfg.get("prod_schema_prefix", "dbt_prod")
     ci_prefix = cfg.get("duckdb_schema_prefix", "dbt_local")
     try:
-        ci_cat = attach_ci(conn, duckdb_path)
+        ci_cat = attach_ci(conn, duckdb_path, current)
         prod_catalogs, pg_err = attach_prod(
             conn,
             pg_dsn=dsn,
