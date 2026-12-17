@@ -2,9 +2,11 @@
 
 A DuckDB view stores its query with fully qualified relation names. dbt-duckdb names
 the build's own catalog after the file stem (``/ci-handoff/ci.duckdb`` -> ``ci``) and
-deferred parents keep the prod database name (``vantilburg_dwh``). A view read through
-another alias fails with ``Catalog "..." does not exist``, so both files are attached
-under the names the build used.
+deferred parents keep the prod database name (``vantilburg_dwh``). The prod name is the
+one that matters: a view on a deferred parent read through another alias fails with
+``Catalog "..." does not exist``. A reference to the file's own catalog resolves under
+any alias (measured with duckdb 2.0.1), so the CI name is a precaution: the CI file is
+still attached under the name the build used, which the trial run in vt-dbt was proven with.
 """
 from __future__ import annotations
 
@@ -62,7 +64,7 @@ def _main_database(manifest: dict[str, Any]) -> str | None:
 
 
 def ci_catalog_name(duckdb_path: Path, current: dict[str, Any] | None = None) -> str:
-    """The catalog the build wrote its refs with.
+    """The catalog the build wrote its refs with (a precaution, see the module docstring).
 
     The current manifest's database for a duckdb build, else the file stem (which
     dbt-duckdb uses as the database name), else ``ci_db``.
