@@ -32,8 +32,8 @@ from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 from pathlib import Path
 from typing import Any, Callable
 
-from .datadiff import _jsonable, clean_sql_diff, q
-from .duckdb_attach import attach_ci, attach_prod, connect, progress, prod_catalog_name
+from .datadiff import _jsonable, clean_sql_diff, progress, q
+from .duckdb_attach import attach_ci, attach_prod, connect, prod_catalog_name
 
 Rel = tuple[str, str, str]  # (catalog, schema, table)
 Run = Callable[[str], list[dict[str, Any]]]

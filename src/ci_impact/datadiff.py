@@ -49,6 +49,11 @@ def q(ident: str) -> str:
     return '"' + str(ident).replace('"', '""') + '"'
 
 
+def progress(kind: str, name: str, started: float, status: Any) -> None:
+    """One line per model or test on stderr, flushed at once: name, seconds, status."""
+    print(f"[{kind}] {name}: {time.monotonic() - started:.1f}s {status}", file=sys.stderr, flush=True)
+
+
 def lit(value: str) -> str:
     return "'" + str(value).replace("'", "''") + "'"
 
@@ -1148,7 +1153,7 @@ def build_datadiff_payload(
     def one(m: str) -> dict[str, Any]:
         started = time.monotonic()
         res = _one(m)
-        print(f"[datadiff] {m}: {time.monotonic() - started:.1f}s {res.get('status')}", file=sys.stderr, flush=True)
+        progress("datadiff", m, started, res.get("status"))
         return res
 
     def _one(m: str) -> dict[str, Any]:

@@ -78,8 +78,64 @@ def test_connect_caps_threads_and_memory(monkeypatch):
 
     monkeypatch.setenv("CI_DUCKDB_THREADS", "3")
     monkeypatch.setenv("CI_IMPACT_DUCKDB_MEMORY", "1GB")
+    ref = duckdb.connect(":memory:")
+    ref.execute("SET memory_limit='1GB'")
+    want = ref.execute("select current_setting('memory_limit')").fetchone()[0]
     conn = connect()
     assert conn.execute("select current_setting('threads')").fetchone()[0] == 3
-    assert "953" in str(conn.execute("select current_setting('memory_limit')").fetchone()[0])  # 1GB = 953.6 MiB
+    assert conn.execute("select current_setting('memory_limit')").fetchone()[0] == want
+    conn.close()
+    ref.close()
     monkeypatch.delenv("CI_DUCKDB_THREADS")
-    assert connect().execute("select current_setting('threads')").fetchone()[0] == 2
+    conn = connect()
+    assert conn.execute("select current_setting('threads')").fetchone()[0] == 2
+    conn.close()
+
+
+def test_connect_ignores_an_invalid_threads_value(monkeypatch):
+    from ci_impact.duckdb_attach import connect
+
+    monkeypatch.setenv("CI_DUCKDB_THREADS", "auto")
+    conn = connect()
+    assert conn.execute("select current_setting('threads')").fetchone()[0] == 2
+    conn.close()
+
+
+def test_attach_prod_without_cache_or_postgres_attaches_nothing():
+    from ci_impact.duckdb_attach import attach_prod
+
+    conn = duckdb.connect(":memory:")
+    assert attach_prod(conn, pg_dsn=None, prod_duckdb_path=None, alias="vantilburg_dwh") == ([], None)
+    conn.close()
+
+
+def test_attach_prod_gives_the_views_name_to_the_cache(tmp_path):
+    from ci_impact.duckdb_attach import attach_prod
+
+    _, prod = _files(tmp_path)
+    conn = duckdb.connect(":memory:")
+    assert attach_prod(conn, pg_dsn=None, prod_duckdb_path=prod, alias="vantilburg_dwh") == (["vantilburg_dwh"], None)
+    assert attach_prod(duckdb.connect(":memory:"), pg_dsn=None, prod_duckdb_path=prod, alias=None)[0] == ["prod_cache"]
+    conn.close()
+
+
+def test_testdiff_reads_a_view_through_the_prod_name(tmp_path):
+    from ci_impact import testdiff
+
+    ci, prod = _files(tmp_path)
+    sql = 'select * from "ci"."dbt_local_staging"."v_prod"'
+    test = {"name": "assert_v", "original_file_path": "tests/assert_v.sql", "compiled_code": sql,
+            "depends_on": {"nodes": ["model.p.v_prod"]}, "config": {"severity": "error"}}
+    out = testdiff.build(
+        test_uids=["test.p.assert_v"],
+        tests_manifest={"nodes": {"test.p.assert_v": test}},
+        current=_manifest("ci", "dbt_local_staging", ["v_prod"]),
+        prod_baseline=_manifest("vantilburg_dwh", "dbt_prod_staging", ["v_prod"]),
+        cfg={},
+        dsn=None,
+        duckdb_path=ci,
+        prod_duckdb_path=prod,
+    )
+    assert out.get("enabled") is not False, out
+    assert [t["status"] for t in out["tests"]] != ["error"], out
+    assert out["tests"][0]["ci"]["error"] is None, out

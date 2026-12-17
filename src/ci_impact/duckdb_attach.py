@@ -9,8 +9,6 @@ under the names the build used.
 from __future__ import annotations
 
 import os
-import sys
-import time
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -32,15 +30,13 @@ def connect() -> Any:
     import duckdb
 
     conn = duckdb.connect(":memory:")
-    threads = int(os.environ.get("CI_DUCKDB_THREADS") or 2)
+    try:
+        threads = int(os.environ.get("CI_DUCKDB_THREADS") or 2)
+    except ValueError:
+        threads = 2
     conn.execute(f"SET threads = {max(threads, 1)}")
     conn.execute(f"SET memory_limit = {lit(os.environ.get('CI_IMPACT_DUCKDB_MEMORY') or '4GB')}")
     return conn
-
-
-def progress(kind: str, name: str, started: float, status: Any) -> None:
-    """One line per model or test on stderr, flushed at once: name, seconds, status."""
-    print(f"[{kind}] {name}: {time.monotonic() - started:.1f}s {status}", file=sys.stderr, flush=True)
 
 
 def _q(name: str) -> str:
@@ -83,6 +79,7 @@ def prod_catalog_name(cfg: dict[str, Any], baseline: dict[str, Any], ci_catalog:
 
 
 def attach_ci(conn: Any, duckdb_path: Path, current: dict[str, Any] | None = None) -> str:
+    """Attach the CI build read-only under :func:`ci_catalog_name`; returns that name."""
     name = ci_catalog_name(duckdb_path, current)
     conn.execute(f"ATTACH {lit(str(duckdb_path))} AS {_q(name)} (READ_ONLY)")
     return name
@@ -99,6 +96,10 @@ def attach_prod(
 
     The views' prod name (``alias``) goes to the cache when there is one, because the CI
     build read its deferred parents from that file; otherwise to Postgres.
+
+    Known limitation: when the CI build fell back to live Postgres for a parent missing
+    from the cache, a view on that parent fails here, because the prod name points at the
+    cache.
     """
     has_cache = bool(prod_duckdb_path and Path(prod_duckdb_path).exists())
     pg_name = alias if alias and not has_cache else "prod_pg"
