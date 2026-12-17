@@ -37,7 +37,10 @@ def connect() -> Any:
     except ValueError:
         threads = 2
     conn.execute(f"SET threads = {max(threads, 1)}")
-    conn.execute(f"SET memory_limit = {lit(os.environ.get('CI_IMPACT_DUCKDB_MEMORY') or '4GB')}")
+    try:
+        conn.execute(f"SET memory_limit = {lit(os.environ.get('CI_IMPACT_DUCKDB_MEMORY') or '4GB')}")
+    except duckdb.Error:
+        conn.execute("SET memory_limit = '4GB'")
     return conn
 
 

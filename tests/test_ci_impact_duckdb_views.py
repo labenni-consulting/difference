@@ -101,6 +101,19 @@ def test_connect_ignores_an_invalid_threads_value(monkeypatch):
     conn.close()
 
 
+def test_connect_ignores_an_invalid_memory_value(monkeypatch):
+    from ci_impact.duckdb_attach import connect
+
+    monkeypatch.setenv("CI_IMPACT_DUCKDB_MEMORY", "lots")
+    ref = duckdb.connect(":memory:")
+    ref.execute("SET memory_limit='4GB'")
+    want = ref.execute("select current_setting('memory_limit')").fetchone()[0]
+    conn = connect()
+    assert conn.execute("select current_setting('memory_limit')").fetchone()[0] == want
+    conn.close()
+    ref.close()
+
+
 def test_attach_prod_without_cache_or_postgres_attaches_nothing():
     from ci_impact.duckdb_attach import attach_prod
 
