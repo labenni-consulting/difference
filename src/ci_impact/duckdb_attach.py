@@ -25,7 +25,9 @@ def connect() -> Any:
     Left alone, DuckDB sizes its thread pool from the host's cores; inside a container
     capped by a CPU quota (``docker run --cpus``) that can livelock instead of slowing
     down. ``CI_DUCKDB_THREADS`` (default 2) and ``CI_IMPACT_DUCKDB_MEMORY`` (default 4GB)
-    set the caps.
+    set the caps. Above the memory cap DuckDB spills to ``.tmp`` in the working
+    directory (``/work/.tmp`` in vt-dbt's CI container), so that directory must be
+    writable.
     """
     import duckdb
 
