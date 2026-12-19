@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import duckdb
+import pytest
 
 from ci_impact import enrich_datadiff
 from ci_impact.duckdb_attach import ci_catalog_name, prod_catalog_name
@@ -41,7 +42,9 @@ def _files(tmp_path):
     return ci, prod
 
 
-def test_view_models_get_a_real_diff(tmp_path, monkeypatch):
+# "vantilburg_dwh": unbuilt CI nodes carrying the prod database must not give the CI file the prod name.
+@pytest.mark.parametrize("ci_db", ["ci", "vantilburg_dwh"])
+def test_view_models_get_a_real_diff(tmp_path, monkeypatch, ci_db):
     ci, prod = _files(tmp_path)
     monkeypatch.setattr(enrich_datadiff, "load_config", dict)
     names = ["v_prod", "v_ci"]
@@ -49,7 +52,7 @@ def test_view_models_get_a_real_diff(tmp_path, monkeypatch):
         {"dag_models": names, "modified": names, "models": [{"name": n} for n in names]},
         pr="1",
         baseline=_manifest("vantilburg_dwh", "dbt_prod_staging", names),
-        current=_manifest("ci", "dbt_local_staging", names),
+        current=_manifest(ci_db, "dbt_local_staging", names),
         dsn=None,
         duckdb_path=ci,
         prod_duckdb_path=prod,
@@ -136,7 +139,8 @@ def test_attach_prod_gives_the_views_name_to_the_cache(tmp_path):
     conn.close()
 
 
-def test_testdiff_reads_a_view_through_the_prod_name(tmp_path):
+@pytest.mark.parametrize("ci_db", ["ci", "vantilburg_dwh"])
+def test_testdiff_reads_a_view_through_the_prod_name(tmp_path, ci_db):
     from ci_impact import testdiff
 
     ci, prod = _files(tmp_path)
@@ -146,7 +150,7 @@ def test_testdiff_reads_a_view_through_the_prod_name(tmp_path):
     out = testdiff.build(
         test_uids=["test.p.assert_v"],
         tests_manifest={"nodes": {"test.p.assert_v": test}},
-        current=_manifest("ci", "dbt_local_staging", ["v_prod"]),
+        current=_manifest(ci_db, "dbt_local_staging", ["v_prod"]),
         prod_baseline=_manifest("vantilburg_dwh", "dbt_prod_staging", ["v_prod"]),
         cfg={},
         dsn=None,
