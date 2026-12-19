@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(os.environ.get("CI_IMPACT_ROOT") or Path.cwd())
 
 from .datadiff import build_datadiff_payload, volatile_columns
-from .duckdb_attach import attach_ci, attach_prod, connect, prod_catalog_name
+from .duckdb_attach import attach_ci, attach_prod, connect, prod_catalog_name, prod_database
 from .testdiff import scrub_dsn
 from .keys import key_resolver
 from .manifest import _node_by_name, node_meta
@@ -124,7 +124,7 @@ def _build_duckdb(
     prod_prefix = cfg.get("prod_schema_prefix", "dbt_prod")
     ci_prefix = cfg.get("duckdb_schema_prefix", "dbt_local")
     try:
-        ci_cat = attach_ci(conn, duckdb_path, current)
+        ci_cat = attach_ci(conn, duckdb_path, current, prod_database(cfg, baseline))
         prod_catalogs, pg_err = attach_prod(
             conn,
             pg_dsn=dsn,

@@ -63,31 +63,38 @@ def _main_database(manifest: dict[str, Any]) -> str | None:
     return dbs.most_common(1)[0][0] if dbs else None
 
 
-def ci_catalog_name(duckdb_path: Path, current: dict[str, Any] | None = None) -> str:
+def ci_catalog_name(duckdb_path: Path, current: dict[str, Any] | None = None, prod: str | None = None) -> str:
     """The catalog the build wrote its refs with (a precaution, see the module docstring).
 
     The current manifest's database for a duckdb build, else the file stem (which
-    dbt-duckdb uses as the database name), else ``ci_db``.
+    dbt-duckdb uses as the database name), else ``ci_db``. A manifest database equal
+    to the prod database (``prod``) is skipped: then the unbuilt nodes carry the prod
+    name, and taking it would leave no name for the prod catalog.
     """
     if current and (current.get("metadata") or {}).get("adapter_type") == "duckdb":
         db = _main_database(current)
-        if _usable(db):
+        if _usable(db) and not (prod and str(db).lower() == str(prod).lower()):
             return str(db)
     stem = Path(duckdb_path).stem
     return stem if _usable(stem) else "ci_db"
 
 
+def prod_database(cfg: dict[str, Any], baseline: dict[str, Any]) -> str | None:
+    """The prod database name: ``duckdb_prod_catalog`` or the prod manifest's database."""
+    return cfg.get("duckdb_prod_catalog") or _main_database(baseline)
+
+
 def prod_catalog_name(cfg: dict[str, Any], baseline: dict[str, Any], ci_catalog: str) -> str | None:
-    """The catalog deferred relations point at: ``duckdb_prod_catalog`` or the prod manifest's database."""
-    name = cfg.get("duckdb_prod_catalog") or _main_database(baseline)
+    """The catalog deferred relations point at: :func:`prod_database`, unless it clashes with the CI name."""
+    name = prod_database(cfg, baseline)
     if not _usable(name) or str(name).lower() == ci_catalog.lower():
         return None
     return str(name)
 
 
-def attach_ci(conn: Any, duckdb_path: Path, current: dict[str, Any] | None = None) -> str:
+def attach_ci(conn: Any, duckdb_path: Path, current: dict[str, Any] | None = None, prod: str | None = None) -> str:
     """Attach the CI build read-only under :func:`ci_catalog_name`; returns that name."""
-    name = ci_catalog_name(duckdb_path, current)
+    name = ci_catalog_name(duckdb_path, current, prod)
     conn.execute(f"ATTACH {lit(str(duckdb_path))} AS {_q(name)} (READ_ONLY)")
     return name
 

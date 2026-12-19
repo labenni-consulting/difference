@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .datadiff import _jsonable, clean_sql_diff, progress, q
-from .duckdb_attach import attach_ci, attach_prod, connect, prod_catalog_name
+from .duckdb_attach import attach_ci, attach_prod, connect, prod_catalog_name, prod_database
 
 Rel = tuple[str, str, str]  # (catalog, schema, table)
 Run = Callable[[str], list[dict[str, Any]]]
@@ -412,7 +412,7 @@ def build(
     try:
         ci_catalog = None
         if duckdb_path and Path(duckdb_path).exists():
-            ci_catalog = attach_ci(conn, Path(duckdb_path), current)
+            ci_catalog = attach_ci(conn, Path(duckdb_path), current, prod_database(cfg, prod_baseline))
         timeout_s = float(cfg.get("test_diff_timeout_s", DEFAULT_TIMEOUT_S))
         timed_dsn = with_statement_timeout(dsn, timeout_s) if dsn else None
         prod_catalogs, pg_err = attach_prod(

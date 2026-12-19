@@ -66,6 +66,10 @@ def test_catalog_names(tmp_path):
     assert ci_catalog_name(tmp_path / "ci.duckdb") == "ci"
     assert ci_catalog_name(tmp_path / "memory.duckdb") == "ci_db"
     assert ci_catalog_name(tmp_path / "x.duckdb", _manifest("build", "s", ["a"])) == "build"
+    # Unbuilt nodes carrying the prod database must not give the CI file the prod name.
+    assert ci_catalog_name(tmp_path / "ci.duckdb", _manifest("vantilburg_dwh", "s", ["a"]), "vantilburg_dwh") == "ci"
+    assert ci_catalog_name(tmp_path / "ci.duckdb", _manifest("VANTILBURG_DWH", "s", ["a"]), "vantilburg_dwh") == "ci"
+    assert ci_catalog_name(tmp_path / "x.duckdb", _manifest("build", "s", ["a"]), "vantilburg_dwh") == "build"
     baseline = _manifest("vantilburg_dwh", "dbt_prod", ["a"])
     assert prod_catalog_name({}, baseline, "ci") == "vantilburg_dwh"
     assert prod_catalog_name({"duckdb_prod_catalog": "dwh"}, baseline, "ci") == "dwh"
