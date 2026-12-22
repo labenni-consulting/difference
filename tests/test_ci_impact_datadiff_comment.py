@@ -71,6 +71,19 @@ def test_duplicate_keys_are_never_reported_as_equal():
     assert "dubbele sleutels: prod 0, deze PR 100 ⁴" in md and "⁴ Sleutels" in md
 
 
+@pytest.mark.parametrize("prod, ci, partial, known", [
+    (3, 3, True, True), (3, 3, False, True), (9, 3, True, True), (9, 3, False, False), (3, 9, True, False)])
+def test_duplicate_keys_prod_has_too_are_no_difference(prod, ci, partial, known):
+    dup = {"rows_changed": 0, "dup_keys": {"prod": prod, "ci": ci}}
+    p = _payload([_model("fct_a", "identical", **dup), _model("stale", "identical", **dup)], modified=("fct_a", "stale"))
+    p["datadiff"]["ci_partial"] = partial
+    md = _md(p)
+    assert ("0 met verschil, 0 gelijk, 0 niet vergeleken, 1 gelijk op unieke sleutels." in md) is known
+    assert ("niet vergeleken (2):** `fct_a`, `stale`" in md) is known
+    assert ("vergelijkingsbasis" not in md) is known
+    assert "Gelijk aan prod" not in md
+
+
 def test_removed_models_are_split_on_the_changed_files():
     removed = [{"name": "mine", "path": "models/mine.sql"}, {"name": "theirs", "path": "models/theirs.sql"},
                {"name": "old_engine"}, {"name": "off", "path": "models/off.sql", "now_disabled": True}]
@@ -88,7 +101,9 @@ def test_project_in_a_subfolder_still_matches_the_changed_files():
 
 
 def test_only_a_stale_model_that_differs_is_warned_about():
-    stale = [_model("stale", "identical", rows_changed=0), _model("gone", "error", error="x")]
+    # "stale" is equal on a hash sample without a key: triage counts that as a possible change, the comment does not.
+    stale = [_model("stale", "identical", rows_changed=0, matched_by="row", sampled={"keep_one_in": 20}),
+             _model("gone", "error", error="x")]
     child = _model("below", origin="inherited", inherited_from=["fct_a"])
     p = _payload([_model("fct_a"), *stale, child], modified=("fct_a", "stale", "gone"),
                  edges=[("fct_a", "below"), ("stale", "below"), ("gone", "below")])
@@ -112,7 +127,10 @@ def test_no_key_compares_only_counts():
     same = _model("fct_a", "no_key", rows_same=0, rows_changed=0)
     md = _md(_payload([same]))
     assert "0 met verschil, 0 gelijk, 0 niet vergeleken, 1 alleen op rijaantal vergeleken." in md
-    assert "aantallen gelijk (1):** `fct_a`" in md and "²" not in md
+    assert "geen extra rijen in de PR (1):** `fct_a`" in md and "²" not in md
+    full = _payload([same])
+    full["datadiff"]["ci_partial"] = False
+    assert "aantallen gelijk (1):** `fct_a`" in _md(full)
     more = _md(_payload([same | {"rows_added": 3}]))
     assert "1 met verschil" in more and "| `fct_a` | — ³ | 3 |" in more
     assert "³ Geen bruikbare sleutel: alleen rijaantallen vergeleken." in more and "²" not in more
