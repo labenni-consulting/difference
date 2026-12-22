@@ -41,6 +41,7 @@ NAME_PII = re.compile(
 )
 _NOT_BUILT = "no built table"
 Visible = Callable[[str, str], bool]  # (model, column)
+Groups = dict[str, list[dict[str, Any]]]  # see ``group_models``
 
 
 def _n(value: Any) -> str:
@@ -122,6 +123,32 @@ def _in_pr(path: str | None, changed_files: set[str]) -> bool:
     return path is not None and any(f == path or f.endswith("/" + path) for f in changed_files)
 
 
+def _rows_changed(m: dict[str, Any]) -> str:
+    """The cell "Rijen gewijzigd", with its footnote marks."""
+    both = (m.get("rows_same") or 0) + (m.get("rows_changed") or 0)
+    if m["status"] == "new":
+        changed = "nieuwe tabel"
+    elif m["status"] == "no_key":
+        changed = "— ³"
+    elif m.get("matched_by") == "row":
+        changed = "— ²"
+    else:
+        changed = f"{_n(m.get('rows_changed') or 0)} van {_n(both)}"
+        if m.get("rows_changed"):
+            pct = 100 * m["rows_changed"] / both
+            if pct < 1:
+                changed += " (<1%)"
+            elif m["rows_changed"] < both and f"{pct:.0f}" == "100":
+                changed += " (>99%)"
+            else:
+                changed += f" ({pct:.0f}%)"
+    if m.get("sampled"):
+        changed += " ¹"
+    if m.get("dup_keys"):
+        changed += f" · dubbele sleutels: prod {_n(m['dup_keys']['prod'])}, deze PR {_n(m['dup_keys']['ci'])} ⁴"
+    return changed
+
+
 def _table(models: list[dict[str, Any]], partial: bool, max_columns: int) -> list[str]:
     gone_head, gone_rule = ("", "") if partial else (" Rijen weg |", "---|")
     lines = [
@@ -129,33 +156,12 @@ def _table(models: list[dict[str, Any]], partial: bool, max_columns: int) -> lis
         f"|---|---|---|{gone_rule}---|",
     ]
     for m in models:
-        both = (m.get("rows_same") or 0) + (m.get("rows_changed") or 0)
-        if m["status"] == "new":
-            changed = "nieuwe tabel"
-        elif m["status"] == "no_key":
-            changed = "— ³"
-        elif m.get("matched_by") == "row":
-            changed = "— ²"
-        else:
-            changed = f"{_n(m.get('rows_changed') or 0)} van {_n(both)}"
-            if m.get("rows_changed"):
-                pct = 100 * m["rows_changed"] / both
-                if pct < 1:
-                    changed += " (<1%)"
-                elif m["rows_changed"] < both and f"{pct:.0f}" == "100":
-                    changed += " (>99%)"
-                else:
-                    changed += f" ({pct:.0f}%)"
-        if m.get("sampled"):
-            changed += " ¹"
-        if m.get("dup_keys"):
-            changed += f" · dubbele sleutels: prod {_n(m['dup_keys']['prod'])}, deze PR {_n(m['dup_keys']['ci'])} ⁴"
         cols = _changes(m)
         names = ", ".join(_column(c) for c in cols[:max_columns]) or "—"
         if len(cols) > max_columns:
             names += f" en {len(cols) - max_columns} meer"
         gone = "" if partial else f" {_n(m.get('rows_removed') or 0)} |"
-        lines.append(f"| `{m['model']}` | {changed} | {_n(m.get('rows_added') or 0)} |{gone} {names} |")
+        lines.append(f"| `{m['model']}` | {_rows_changed(m)} | {_n(m.get('rows_added') or 0)} |{gone} {names} |")
     return [*lines, ""]
 
 
@@ -198,7 +204,7 @@ def _ancestors(edges: list[dict[str, str]]) -> Callable[[str], set[str]]:
     return up
 
 
-def group_models(payload: dict[str, Any], own: set[str], other: set[str]) -> dict[str, list[dict[str, Any]]]:
+def group_models(payload: dict[str, Any], own: set[str], other: set[str]) -> Groups:
     """Sort the compared models by where their difference comes from.
 
     ``own`` changed by the PR; ``down`` below only those; ``mix`` below those and below a model
@@ -249,10 +255,8 @@ def _listed(models: list[Any], max_rows: int | None, marked: set[str] = frozense
     return text if len(shown) == len(names) else f"{text} en {len(names) - len(shown)} meer"
 
 
-def _render(payload: dict[str, Any], changed_files: set[str], page_url: str | None,
-            visible: Visible, detail: int, max_rows: int | None) -> str:
-    """``detail``: 2 = values everywhere, 1 = only for the PR's own models, 0 = none."""
-    dd = payload.get("datadiff") or {}
+def _head(payload: dict[str, Any], changed_files: set[str], page_url: str | None) -> list[str]:
+    """Title, link to the impact page, and the models that were removed or switched off."""
     commit = f" · commit `{payload['commit_sha']}`" if payload.get("commit_sha") else ""
     link = (f"**[Open de impactpagina]({page_url})** voor voorbeeldrijen en SQL (Microsoft-login)" if page_url
             else "De impactpagina is in deze run niet uitgerold")
@@ -266,54 +270,65 @@ def _render(payload: dict[str, Any], changed_files: set[str], page_url: str | No
         lines += [f"**Verwijderd of uitgezet:** {_names(gone)}", ""]
     if foreign:
         lines += [f"Verwijderd of uitgezet, niet in deze PR (de vergelijkingsbasis kent ze nog): {_names(foreign)}", ""]
-    modified = set(payload.get("modified") or [])
-    if not dd.get("enabled"):
-        return "\n".join([*lines, "De datavergelijking is in deze run niet gelukt; zie het log van de job `CI impact report`.", ""])
+    return lines
 
-    path = {m["name"]: m.get("path") for m in payload.get("models") or []}
-    own = {m for m in modified if _in_pr(path.get(m), changed_files)}
-    other = modified - own
-    g = group_models(payload, own, other)
-    partial = is_partial(payload)
 
-    if own:
-        same = sum(m["model"] in own for m in g["same"])
-        missed = sum(m["model"] in own for m in g["not_built"] + g["failed"])
-        counted = sum(m["model"] in own for m in g["counts_only"])
-        text = (f"**Deze PR wijzigt {_count(len(own), 'model', 'modellen')}:** {len(g['own'])} met verschil, "
-                f"{same} gelijk, {missed} niet vergeleken"
-                + (f", {counted} alleen op rijaantal vergeleken." if counted else "."))
-        below = len(g["down"]) + len(g["mix"])
-        if below:
-            text += f" Daaronder {_count(below, 'tabel', 'tabellen')} met verschil."
-        lines += [text, ""]
-    else:
-        lines += ["**Deze PR wijzigt zelf geen modelbestanden.**", ""]
+def _summary(own: set[str], g: Groups) -> list[str]:
+    """How many models the PR changes and how many of them differ."""
+    if not own:
+        return ["**Deze PR wijzigt zelf geen modelbestanden.**", ""]
+    same = sum(m["model"] in own for m in g["same"])
+    missed = sum(m["model"] in own for m in g["not_built"] + g["failed"])
+    counted = sum(m["model"] in own for m in g["counts_only"])
+    text = (f"**Deze PR wijzigt {_count(len(own), 'model', 'modellen')}:** {len(g['own'])} met verschil, "
+            f"{same} gelijk, {missed} niet vergeleken"
+            + (f", {counted} alleen op rijaantal vergeleken." if counted else "."))
+    below = len(g["down"]) + len(g["mix"])
+    if below:
+        text += f" Daaronder {_count(below, 'tabel', 'tabellen')} met verschil."
+    return [text, ""]
+
+
+def _warnings(payload: dict[str, Any], other: set[str]) -> list[str]:
+    """What can make a difference look like the PR's: a partial build, or a base that is not main."""
+    lines: list[str] = []
     sample = payload.get("ci_sample") or {}
-    if partial:
+    if is_partial(payload):
         period = f" van {_day(sample.get('start'))} t/m {_day(sample.get('end'))}" if sample else ""
         lines += [f"> De CI-build bevat maar een deel van de data{period}. Vergeleken zijn de rijen die prod en de build "
                   "allebei hebben. Totalen en ja/nee-vlaggen over een langere periode kunnen daardoor verschillen zonder "
                   "dat de PR dat doet.", ""]
-    stale = sum(m["model"] in other and _differs(m) for m in dd.get("models") or [])
+    stale = sum(m["model"] in other and _differs(m) for m in payload["datadiff"].get("models") or [])
     if stale:
         lines += [f"> ⚠️ **De vergelijkingsbasis is niet gelijk aan main.** {_count(stale, 'model verschilt', 'modellen verschillen')} "
                   "terwijl het bestand niet in deze PR is gewijzigd, meestal door gemergede wijzigingen die nog niet op prod "
                   "staan. Zulke verschillen kunnen ook in de tabellen van deze PR meetellen.", ""]
+    return lines
 
-    def cut(models: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
-        if max_rows is None or len(models) <= max_rows:
-            return models, []
-        return models[:max_rows], [f"_… en {len(models) - max_rows} meer op de impactpagina._", ""]
 
-    if g["own"]:
-        shown, more = cut(g["own"])
-        lines += [*_table(shown, partial, 4), *more]
-        for m in shown if detail >= 1 else []:
-            values = _values(m, visible, 3, 8)
-            if values:
-                lines += _fold(f"Waarden: <code>{m['model']}</code>", values)
+def _cut(models: list[dict[str, Any]], max_rows: int | None) -> tuple[list[dict[str, Any]], list[str]]:
+    if max_rows is None or len(models) <= max_rows:
+        return models, []
+    return models[:max_rows], [f"_… en {len(models) - max_rows} meer op de impactpagina._", ""]
 
+
+def _own_section(models: list[dict[str, Any]], partial: bool, visible: Visible, detail: int,
+                 max_rows: int | None) -> list[str]:
+    """The PR's own models, open, with their values folded below the table."""
+    if not models:
+        return []
+    shown, more = _cut(models, max_rows)
+    lines = [*_table(shown, partial, 4), *more]
+    for m in shown if detail >= 1 else []:
+        values = _values(m, visible, 3, 8)
+        if values:
+            lines += _fold(f"Waarden: <code>{m['model']}</code>", values)
+    return lines
+
+
+def _folded_sections(g: Groups, partial: bool, visible: Visible, detail: int, max_rows: int | None) -> list[str]:
+    """The other differences, one fold per reason."""
+    lines: list[str] = []
     for key, title, intro in (
         ("down", "Doorwerking", "Deze tabellen lezen uit een model dat deze PR wijzigt."),
         ("mix", "Doorwerking, mogelijk ook door andere wijzigingen",
@@ -324,25 +339,31 @@ def _render(payload: dict[str, Any], changed_files: set[str], page_url: str | No
     ):
         if not g[key]:
             continue
-        shown, more = cut(g[key])
+        shown, more = _cut(g[key], max_rows)
         body = [intro, "", *_table(shown, partial, 3), *more]
         for m in shown if detail >= 2 else []:
             values = _values(m, visible, 2, 4)
             if values:
                 body += [f"**`{m['model']}`**", "", *values]
         lines += _fold(f"<b>{title}: {_count(len(g[key]), 'tabel', 'tabellen')}</b>", body)
+    return lines
 
+
+def _rest(g: Groups, skipped: list[Any], max_rows: int | None) -> list[str]:
+    """The tables without a difference and those that were not compared, by name only."""
     sampled_same = {m["model"] for m in g["same"] if m.get("sampled")}
     rest = [f"- **{title} ({len(models)}):** {_listed(models, max_rows, sampled_same)}" for title, models in (
         ("Niet gebouwd in de CI", g["not_built"]),
         ("Vergelijking mislukt", g["failed"]),
         ("Gelijk aan prod", g["same"]),
         ("Alleen rijaantallen vergeleken (geen sleutel), aantallen gelijk", g["counts_only"]),
-        ("Overgeslagen, bron onveranderd", dd.get("skipped") or []),
+        ("Overgeslagen, bron onveranderd", skipped),
     ) if models]
-    if rest:
-        lines += _fold("<b>Niet vergeleken of gelijk</b>", rest)
+    return _fold("<b>Niet vergeleken of gelijk</b>", rest) if rest else []
 
+
+def _footnotes(g: Groups) -> list[str]:
+    """The notes for the marks ¹ to ⁴, also when the marked table itself was cut from the comment."""
     differing = [m for k in ("own", "down", "mix", "noise", "other") for m in g[k]]
     notes = []
     rates = sorted({m["sampled"]["keep_one_in"] for m in differing + g["same"] if m.get("sampled")})
@@ -354,9 +375,32 @@ def _render(payload: dict[str, Any], changed_files: set[str], page_url: str | No
         notes.append("³ Geen bruikbare sleutel: alleen rijaantallen vergeleken.")
     if any(m.get("dup_keys") for m in differing):
         notes.append("⁴ Sleutels die meer dan eens voorkomen zijn niet vergeleken.")
-    if notes:
-        lines += [f"<sub>{' '.join(notes)}</sub>", ""]
-    return "\n".join(lines)
+    return [f"<sub>{' '.join(notes)}</sub>", ""] if notes else []
+
+
+def _render(payload: dict[str, Any], changed_files: set[str], page_url: str | None,
+            visible: Visible, detail: int, max_rows: int | None) -> str:
+    """``detail``: 2 = values everywhere, 1 = only for the PR's own models, 0 = none."""
+    dd = payload.get("datadiff") or {}
+    lines = _head(payload, changed_files, page_url)
+    if not dd.get("enabled"):
+        return "\n".join([*lines, "De datavergelijking is in deze run niet gelukt; zie het log van de job `CI impact report`.", ""])
+
+    modified = set(payload.get("modified") or [])
+    path = {m["name"]: m.get("path") for m in payload.get("models") or []}
+    own = {m for m in modified if _in_pr(path.get(m), changed_files)}
+    other = modified - own
+    g = group_models(payload, own, other)
+    partial = is_partial(payload)
+    return "\n".join([
+        *lines,
+        *_summary(own, g),
+        *_warnings(payload, other),
+        *_own_section(g["own"], partial, visible, detail, max_rows),
+        *_folded_sections(g, partial, visible, detail, max_rows),
+        *_rest(g, dd.get("skipped") or [], max_rows),
+        *_footnotes(g),
+    ])
 
 
 def build_comment(payload: dict[str, Any], *, changed_files: set[str], page_url: str | None = None,
