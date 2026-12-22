@@ -44,7 +44,12 @@ def test_own_table_shows_counts_and_values():
     assert "1 op de 20" in md and "https://x/ci/diff?pr=1" in md
 
 
-@pytest.mark.parametrize("column", ["secret_tag", "last_name", "customer_email", "ship_to_post_code", "phone_no_2"])
+@pytest.mark.parametrize("column", [
+    "secret_tag", "Secret_Tag", "secretTag", "last_name", "lastname", "customer_email", "ship_to_post_code",
+    "phone_no_2", "First Name", "firstName", "Bill-to Name 2", "sell_to_name", "ship_to_name", "search_name",
+    "name_2", "Name 2", "full_name", "customer_name", "Sell-to Customer Name", "social_media_1", "telephone",
+    "birthdate", "dob", "bsn", "infix", "personnel_number", "emailaddress", "E-Mail", "ACAWearer Name",
+    "Account Holder Name", "manager_name", "department_manager_names", "comment", "note", "remarks"])
 def test_personal_data_is_hidden_by_tag_and_by_name(column):
     added = {"name": f"{column}", "status": "added", "values": [{"value": "SECRET", "rows": 1}]}
     for col in (_col(column, "SECRET", "SECRET"), added):
@@ -53,10 +58,111 @@ def test_personal_data_is_hidden_by_tag_and_by_name(column):
         assert f"`{column}` | _verborgen_" in md
 
 
+@pytest.mark.parametrize("column", [
+    "location_name_2", "credit_note_no", "show_comment_flag", "county", "user_id", "user_name", "salesperson_code",
+    "purchasing_name", "brand_name", "winner_name", "name", "transfer_to_name", "pay_to_name"])
+def test_business_columns_stay_visible(column):
+    assert "`NEW`" in _md(_payload([_model("fct_a", columns=[_col(column)])]))
+
+
+def test_duplicate_keys_are_never_reported_as_equal():
+    md = _md(_payload([_model("fct_a", "identical", rows_same=0, rows_changed=0, dup_keys={"prod": 0, "ci": 100})]))
+    assert "1 met verschil, 0 gelijk" in md and "Gelijk aan prod" not in md
+    assert "dubbele sleutels: prod 0, deze PR 100 ⁴" in md and "⁴ Sleutels" in md
+
+
+def test_removed_models_are_split_on_the_changed_files():
+    removed = [{"name": "mine", "path": "models/mine.sql"}, {"name": "theirs", "path": "models/theirs.sql"},
+               {"name": "old_engine"}, {"name": "off", "path": "models/off.sql", "now_disabled": True}]
+    p = _payload([_model("fct_a")], removed_models=removed)
+    for payload in (p, p | {"datadiff": {"enabled": False}}):
+        md = _md(payload, files=("dbt/models/fct_a.sql", "dbt/models/mine.sql"))
+        assert "**Verwijderd of uitgezet:** `mine`, `off`, `old_engine`\n" in md
+        assert "niet in deze PR (de vergelijkingsbasis kent ze nog): `theirs`\n" in md
+
+
+def test_project_in_a_subfolder_still_matches_the_changed_files():
+    md = _md(_payload([_model("fct_a")]), files=("dbt/models/fct_a.sql",))
+    assert "Deze PR wijzigt 1 model" in md and "vergelijkingsbasis" not in md
+    assert "Deze PR wijzigt zelf geen" in _md(_payload([_model("fct_a")]), files=("xmodels/fct_a.sql",))
+
+
+def test_only_a_stale_model_that_differs_is_warned_about():
+    stale = [_model("stale", "identical", rows_changed=0), _model("gone", "error", error="x")]
+    child = _model("below", origin="inherited", inherited_from=["fct_a"])
+    p = _payload([_model("fct_a"), *stale, child], modified=("fct_a", "stale", "gone"),
+                 edges=[("fct_a", "below"), ("stale", "below"), ("gone", "below")])
+    md = _md(p)
+    assert "vergelijkingsbasis" not in md and "<b>Doorwerking: 1 tabel</b>" in md
+
+
+def test_stale_model_with_only_a_new_column_stays_outside_the_pr():
+    stale = _model("stale", rows_changed=0, columns=[{"name": "n", "status": "added"}])
+    p = _payload([_model("fct_a"), stale], modified=("fct_a", "stale"), edges=[("fct_a", "stale")])
+    g = C.group_models(p, {"fct_a"}, {"stale"})
+    assert [m["model"] for m in g["other"]] == ["stale"]
+
+
+def test_sampled_equal_table_is_marked():
+    md = _md(_payload([_model("fct_a", "identical", rows_changed=0, sampled={"keep_one_in": 20})]))
+    assert "`fct_a` ¹" in md and "1 op de 20" in md
+
+
+def test_no_key_compares_only_counts():
+    same = _model("fct_a", "no_key", rows_same=0, rows_changed=0)
+    md = _md(_payload([same]))
+    assert "0 met verschil, 0 gelijk, 0 niet vergeleken, 1 alleen op rijaantal vergeleken." in md
+    assert "aantallen gelijk (1):** `fct_a`" in md and "²" not in md
+    more = _md(_payload([same | {"rows_added": 3}]))
+    assert "1 met verschil" in more and "| `fct_a` | — ³ | 3 |" in more
+    assert "³ Geen bruikbare sleutel: alleen rijaantallen vergeleken." in more and "²" not in more
+    by_row = _md(_payload([_model("fct_a", matched_by="row")]))
+    assert "| `fct_a` | — ² |" in by_row and "³" not in by_row
+
+
+def test_sampled_build_is_said_without_the_datadiff_flag():
+    p = _payload([_model("fct_a", rows_removed=7)], ci_sample={"start": "2026-01-02", "end": "2026-02-03"})
+    p["datadiff"]["ci_partial"] = False
+    md = _md(p)
+    assert "maar een deel van de data van 02-01 t/m 03-02" in md and "Rijen weg" not in md
+
+
+def test_almost_all_rows_changed_is_not_100_percent():
+    assert "9.996 van 10.000 (>99%)" in _md(_payload([_model("fct_a", rows_same=4, rows_changed=9996)]))
+    assert "(100%)" in _md(_payload([_model("fct_a", rows_same=0)]))
+
+
+@pytest.mark.parametrize("max_chars", [300, 500, 3000])
+def test_cut_comment_keeps_its_folds_closed(max_chars):
+    cols = [_col("c", "v" * 40, "w" * 40)]
+    p = _payload([_model("fct_a", columns=cols)] + [_model(f"same_{i:04d}", "identical") for i in range(2500)])
+    md = _md(p, max_chars=max_chars)
+    assert len(md) <= max_chars and md.count("<details>") == md.count("</details>")
+    if max_chars == 3000:
+        assert "en 2475 meer" in md and "Ingekort" not in md
+    else:
+        assert "Ingekort" in md
+
+
+def test_hard_cut_closes_an_open_fold():
+    text = "kop\n<details><summary>x</summary>\n\n" + "regel\n" * 100 + "</details>\n"
+    cut = C._hard_cut(text, 200)
+    assert len(cut) <= 200 and cut.count("<details>") == cut.count("</details>") == 1 and "Ingekort" in cut
+
+
+def test_project_pii_unites_the_manifests():
+    def manifest(name, column):
+        return {"nodes": {f"model.p.{name}": {"resource_type": "model", "name": name, "config": {"meta": {"pii": True}},
+                                              "columns": {column: {"meta": {"pii": True}}}}}}
+    assert project_pii(manifest("a", "x"), manifest("b", "y")) == {"columns": ["x", "y"], "models": ["a", "b"]}
+
+
 def test_allowed_column_is_shown_although_tagged():
     p = _payload([_model("fct_a", columns=[_col("customer_no", "301", "302")])])
     assert "`301` → `302`" in _md(p)
     assert "`301`" not in _md(p, cfg={})
+    for raw in ("customer_no_", "Customer No_"):
+        assert "`301`" in _md(_payload([_model("fct_a", columns=[_col(raw, "301", "302")])]))
 
 
 def test_no_values_without_a_pii_list():
@@ -86,16 +192,18 @@ def test_sample_rows_and_errors_never_reach_the_comment():
 
 
 def test_groups_follow_the_cause():
-    names = ("fct_a", "stale", "below_a", "below_both", "below_stale")
-    models = [_model(n, columns=[_col("x")], origin="own" if n in ("fct_a", "stale") else "inherited",
+    names = ("fct_a", "stale", "stale_below", "below_a", "below_both", "below_stale")
+    models = [_model(n, columns=[_col("x")], origin="own" if n in ("fct_a", "stale", "stale_below") else "inherited",
                      inherited_from=["fct_a"]) for n in names]
-    p = _payload(models, modified=("fct_a", "stale"),
-                 edges=[("fct_a", "below_a"), ("fct_a", "below_both"), ("stale", "below_both"), ("stale", "below_stale")])
-    g = {k: [m["model"] for m in v] for k, v in C.group_models(p, {"fct_a"}, {"stale"}).items()}
-    assert g == {"own": ["fct_a"], "down": ["below_a"], "mix": ["below_both"], "other": ["below_stale", "stale"]}
+    p = _payload(models, modified=("fct_a", "stale", "stale_below"),
+                 edges=[("fct_a", "below_a"), ("fct_a", "below_both"), ("stale", "below_both"), ("stale", "below_stale"),
+                        ("fct_a", "stale_below")])
+    g = {k: [m["model"] for m in v] for k, v in C.group_models(p, {"fct_a"}, {"stale", "stale_below"}).items()}
+    assert g == {"own": ["fct_a"], "down": ["below_a"], "mix": ["below_both"],
+                 "other": ["below_stale", "stale", "stale_below"]}
     md = _md(p)
-    assert "1 model verschilt terwijl het bestand niet in deze PR is gewijzigd" in md
-    assert md.index("`fct_a`") < md.index("<b>Doorwerking: 1 tabel</b>") < md.index("<b>Niet van deze PR: 2 tabellen</b>")
+    assert "2 modellen verschillen terwijl het bestand niet in deze PR is gewijzigd" in md
+    assert md.index("`fct_a`") < md.index("<b>Doorwerking: 1 tabel</b>") < md.index("<b>Niet van deze PR: 3 tabellen</b>")
 
 
 def test_no_warning_when_every_modified_model_is_the_prs_own():

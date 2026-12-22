@@ -476,8 +476,8 @@ def build_impact_payload(
         # Window of event_time data the CI build holds (dbt --sample), when the caller passes it.
         "ci_sample": ({"start": os.environ.get("CI_SAMPLE_START"), "end": os.environ.get("CI_SAMPLE_END")}
                       if os.environ.get("CI_SAMPLE_START") or os.environ.get("CI_SAMPLE_END") else None),
-        # What the PR comment must not show values of.
-        "pii": project_pii(current),
+        # What the PR comment must not show values of; a mark the PR drops still counts on prod.
+        "pii": project_pii(current, prod_baseline),
         "impact_models": sorted(impact_models),
         "dag_models": sorted(dag_models),
         "removed_models": removed,

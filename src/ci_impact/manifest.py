@@ -401,13 +401,13 @@ def pii_columns(manifest: dict[str, Any], model_name: str) -> set[str] | None:
     }
 
 
-def project_pii(manifest: dict[str, Any]) -> dict[str, list[str]]:
-    """``meta.pii`` of the whole project: lower-cased column names, and models marked as a whole.
+def project_pii(*manifests: dict[str, Any]) -> dict[str, list[str]]:
+    """``meta.pii`` of the whole project, in any of the manifests: lower-cased column names, and models marked as a whole.
 
     Columns go by name over all models and sources, not per model as in ``pii_columns``: a
     column often keeps its name in a model that does not repeat the mark.
     """
-    nodes = [*(manifest.get("nodes") or {}).values(), *(manifest.get("sources") or {}).values()]
+    nodes = [node for m in manifests for node in (*(m.get("nodes") or {}).values(), *(m.get("sources") or {}).values())]
     return {
         "columns": sorted({
             str(name).lower()
@@ -415,7 +415,7 @@ def project_pii(manifest: dict[str, Any]) -> dict[str, list[str]]:
             for name, col in (node.get("columns") or {}).items()
             if isinstance(col, dict) and _meta_says_pii(col)
         }),
-        "models": sorted({n["name"] for n in model_nodes(manifest).values() if _meta_says_pii(n)}),
+        "models": sorted({n["name"] for m in manifests for n in model_nodes(m).values() if _meta_says_pii(n)}),
     }
 
 

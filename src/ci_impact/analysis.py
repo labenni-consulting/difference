@@ -168,6 +168,12 @@ def _ref_names(node: dict[str, Any]) -> set[str]:
     return out
 
 
+def _add_path(entry: dict[str, Any], node: dict[str, Any]) -> None:
+    """The model file of a removed model, so a reader can tell whether this PR removed it."""
+    if node.get("original_file_path"):
+        entry["path"] = node["original_file_path"]
+
+
 def removed_models(
     baseline: dict[str, Any], current: dict[str, Any]
 ) -> list[dict[str, Any]]:
@@ -207,12 +213,15 @@ def removed_models(
             if c.startswith("model.") and bname.get(c)
         )
         entry: dict[str, Any] = {"name": name, "former_children": children}
+        _add_path(entry, model_nodes(baseline)[prev[name]])
         if name in curr_off:
             entry["now_disabled"] = True
         out.append(entry)
     for name in sorted(set(prev_off) - set(prev) - curr_names - curr_off):
         children = sorted(n for n, refs in off_readers.items() if name in refs)
-        out.append({"name": name, "former_children": children, "was_disabled": True})
+        entry = {"name": name, "former_children": children, "was_disabled": True}
+        _add_path(entry, prev_off[name])
+        out.append(entry)
     return sorted(out, key=lambda r: r["name"])
 
 

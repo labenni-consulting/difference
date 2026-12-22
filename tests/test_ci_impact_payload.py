@@ -972,3 +972,27 @@ def test_ci_sample_window_comes_from_the_environment(monkeypatch):
     assert _build()["ci_sample"] == {"start": "2026-11-01", "end": None}
     monkeypatch.delenv("CI_SAMPLE_START")
     assert _build()["ci_sample"] is None
+
+
+def test_pii_marks_of_prod_and_model_path_of_removed_models(tmp_path):
+    base, cur, prod = (tmp_path / f"{n}.json" for n in ("base", "cur", "prod"))
+    for path, source in ((base, "baseline.json"), (cur, "current.json"), (prod, "baseline.json")):
+        path.write_text((FIX / source).read_text())
+
+    def edit(b, _):
+        uid = _add_model(b, "old_model")
+        b["nodes"][uid]["original_file_path"] = "models/old_model.sql"
+        off = "model.vantilburg_dwh.old_off"
+        b.setdefault("disabled", {})[off] = [{"name": "old_off", "resource_type": "model",
+                                              "package_name": "vantilburg_dwh",
+                                              "original_file_path": "models/old_off.sql"}]
+
+    _edit_both(base, cur, edit)
+    marked = json.loads(prod.read_text())
+    marked["nodes"][DIM_UID]["columns"]["klantreferentie"] = {"meta": {"pii": True}}
+    prod.write_text(json.dumps(marked))
+    p = _build_paths(base, cur, prod_baseline_manifest=prod)
+    assert "klantreferentie" in p["pii"]["columns"]
+    by = {r["name"]: r for r in p["removed_models"]}
+    assert by["old_model"]["path"] == "models/old_model.sql"
+    assert by["old_off"]["path"] == "models/old_off.sql"

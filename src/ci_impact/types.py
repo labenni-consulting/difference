@@ -110,6 +110,7 @@ class Exposure(TypedDict, total=False):
 class RemovedModel(TypedDict, total=False):
     name: str
     former_children: list[str]
+    path: str
     was_disabled: bool
     now_disabled: bool
 
