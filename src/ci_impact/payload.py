@@ -22,7 +22,7 @@ from .manifest import (
     load_manifest, model_nodes, child_map, checksum_by_name, directly_modified,
     directly_modified_tests, models_under_removed_tests, models_under_tests,
     removed_tests, test_display_name_of, disabled_nodes, test_entry_of, _disabled_root_tests,
-    closure, node_tags, node_consumers, unique_id_for_model,
+    closure, node_tags, node_consumers, project_pii, unique_id_for_model,
     model_edges_in_dag, parent_models_in_dag, materialized_for_model, _node_by_name,
 )
 from .warehouse import (
@@ -476,6 +476,8 @@ def build_impact_payload(
         # Window of event_time data the CI build holds (dbt --sample), when the caller passes it.
         "ci_sample": ({"start": os.environ.get("CI_SAMPLE_START"), "end": os.environ.get("CI_SAMPLE_END")}
                       if os.environ.get("CI_SAMPLE_START") or os.environ.get("CI_SAMPLE_END") else None),
+        # What the PR comment must not show values of.
+        "pii": project_pii(current),
         "impact_models": sorted(impact_models),
         "dag_models": sorted(dag_models),
         "removed_models": removed,

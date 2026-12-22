@@ -401,6 +401,24 @@ def pii_columns(manifest: dict[str, Any], model_name: str) -> set[str] | None:
     }
 
 
+def project_pii(manifest: dict[str, Any]) -> dict[str, list[str]]:
+    """``meta.pii`` of the whole project: lower-cased column names, and models marked as a whole.
+
+    Columns go by name over all models and sources, not per model as in ``pii_columns``: a
+    column often keeps its name in a model that does not repeat the mark.
+    """
+    nodes = [*(manifest.get("nodes") or {}).values(), *(manifest.get("sources") or {}).values()]
+    return {
+        "columns": sorted({
+            str(name).lower()
+            for node in nodes
+            for name, col in (node.get("columns") or {}).items()
+            if isinstance(col, dict) and _meta_says_pii(col)
+        }),
+        "models": sorted({n["name"] for n in model_nodes(manifest).values() if _meta_says_pii(n)}),
+    }
+
+
 def materialized_for_model(manifest: dict[str, Any], model_name: str) -> str | None:
     node = _node_by_name(manifest, model_name)
     return ((node or {}).get("config") or {}).get("materialized")

@@ -10,6 +10,7 @@ import sys
 from . import (
     api_consumer_gate,
     dag_log,
+    datadiff_comment,
     enrich_ai,
     enrich_datadiff,
     enrich_rowstats,
@@ -26,6 +27,7 @@ _CMDS = {
     "enrich-datadiff": enrich_datadiff.main,
     "enrich-ai": enrich_ai.main,
     "enrich-rowstats": enrich_rowstats.main,
+    "datadiff-comment": datadiff_comment.main,
     "post-comment": post_comment.main,
     "verify": verify.main,
     "render": render.main,
