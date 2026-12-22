@@ -405,7 +405,8 @@ def project_pii(*manifests: dict[str, Any]) -> dict[str, list[str]]:
     """``meta.pii`` of the whole project, in any of the manifests: lower-cased column names, and models marked as a whole.
 
     Columns go by name over all models and sources, not per model as in ``pii_columns``: a
-    column often keeps its name in a model that does not repeat the mark.
+    column often keeps its name in a model that does not repeat the mark. A model, seed,
+    snapshot or source marked as a whole marks every column its YAML names.
     """
     nodes = [node for m in manifests for node in (*(m.get("nodes") or {}).values(), *(m.get("sources") or {}).values())]
     return {
@@ -413,7 +414,7 @@ def project_pii(*manifests: dict[str, Any]) -> dict[str, list[str]]:
             str(name).lower()
             for node in nodes
             for name, col in (node.get("columns") or {}).items()
-            if isinstance(col, dict) and _meta_says_pii(col)
+            if _meta_says_pii(node) or (isinstance(col, dict) and _meta_says_pii(col))
         }),
         "models": sorted({n["name"] for m in manifests for n in model_nodes(m).values() if _meta_says_pii(n)}),
     }

@@ -269,3 +269,18 @@ def test_cli_writes_the_file_and_refuses_an_empty_file_list(tmp_path, monkeypatc
     assert "`fct_a`" in out.read_text()
     files.write_text("\n")
     assert C.main() == 1
+
+
+@pytest.mark.parametrize("kind, uid", [("nodes", "model.p.stg"), ("nodes", "seed.p.s"), ("nodes", "snapshot.p.s"),
+                                       ("sources", "source.p.x.t")])
+def test_a_node_marked_as_a_whole_hides_its_columns_in_the_models_below(kind, uid):
+    manifest = {kind: {uid: {"name": "stg", "meta": {"pii": True}, "columns": {"Reference": {}}}}}
+    p = _payload([_model("fct_a", columns=[_col("reference", "SECRET"), _col("status_code", "OPEN")])])
+    p["pii"] = project_pii(manifest)
+    md = _md(p)
+    assert "SECRET" not in md and "`OPEN`" in md
+
+
+@pytest.mark.parametrize("column", ["salesperson_code", "purchaser_code", "buyer_code", "user_id"])
+def test_employee_codes_are_shown(column):
+    assert "`AB1`" in _md(_payload([_model("fct_a", columns=[_col(column, "AB1")])]))
