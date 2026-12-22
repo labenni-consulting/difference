@@ -71,15 +71,14 @@ def test_duplicate_keys_are_never_reported_as_equal():
     assert "dubbele sleutels: prod 0, deze PR 100 ⁴" in md and "⁴ Sleutels" in md
 
 
-@pytest.mark.parametrize("prod, ci, partial, known", [
-    (3, 3, True, True), (3, 3, False, True), (9, 3, True, True), (9, 3, False, False), (3, 9, True, False)])
-def test_duplicate_keys_prod_has_too_are_no_difference(prod, ci, partial, known):
-    dup = {"rows_changed": 0, "dup_keys": {"prod": prod, "ci": ci}}
+@pytest.mark.parametrize("grown, known", [(0, True), (1, False), (None, False)])
+def test_duplicate_keys_prod_has_too_are_no_difference(grown, known):
+    dup = {"rows_changed": 0, "dup_keys": {"prod": 3, "ci": 3}, "dup_keys_grown": grown, "sampled": {"keep_one_in": 20}}
     p = _payload([_model("fct_a", "identical", **dup), _model("stale", "identical", **dup)], modified=("fct_a", "stale"))
-    p["datadiff"]["ci_partial"] = partial
     md = _md(p)
     assert ("0 met verschil, 0 gelijk, 0 niet vergeleken, 1 gelijk op unieke sleutels." in md) is known
-    assert ("niet vergeleken (2):** `fct_a`, `stale`" in md) is known
+    assert ("niet vergeleken (2):** `fct_a` ¹, `stale` ¹" in md) is known
+    assert "¹ Steekproef: 1 op de 20 sleutels." in md
     assert ("vergelijkingsbasis" not in md) is known
     assert "Gelijk aan prod" not in md
 

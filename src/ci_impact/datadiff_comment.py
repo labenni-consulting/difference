@@ -111,16 +111,17 @@ def _counts_equal(m: dict[str, Any]) -> bool:
             and not any(c.get("status") in ("added", "removed") for c in m.get("columns") or []))
 
 
-def _dups_known(m: dict[str, Any], partial: bool) -> bool:
-    """Equal on the unique keys, and no more duplicate keys than prod has (a partial build can hold fewer)."""
-    dup = m.get("dup_keys")
-    return (m["status"] == "identical" and bool(dup)
-            and (dup["ci"] == dup["prod"] or (partial and dup["ci"] < dup["prod"])))
+def _dups_known(m: dict[str, Any]) -> bool:
+    """Equal on the unique keys of a partial build, and no key repeats more often than in prod.
+
+    On a full build such a table has a real difference: the comparison of the whole table found it.
+    """
+    return m["status"] == "identical" and bool(m.get("dup_keys")) and m.get("dup_keys_grown") == 0
 
 
-def _differs(m: dict[str, Any], partial: bool) -> bool:
+def _differs(m: dict[str, Any]) -> bool:
     """Did the comparison find a difference in rows or values?"""
-    if m["status"] == "error" or _counts_equal(m) or _dups_known(m, partial):
+    if m["status"] == "error" or _counts_equal(m) or _dups_known(m):
         return False
     if m["status"] == "identical" and not m.get("dup_keys"):
         return False
@@ -223,15 +224,15 @@ def group_models(payload: dict[str, Any], own: set[str], other: set[str]) -> Gro
     """
     up = _ancestors(payload.get("model_edges") or [])
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    compared, partial = payload["datadiff"].get("models") or [], is_partial(payload)
-    other_differs = {m["model"] for m in compared if m["model"] in other and _differs(m, partial)}
+    compared = payload["datadiff"].get("models") or []
+    other_differs = {m["model"] for m in compared if m["model"] in other and _differs(m)}
     for m in compared:
         name, above = m["model"], up(m["model"])
         if m["status"] == "error":
             key = "not_built" if _NOT_BUILT in (m.get("error") or "") else "failed"
         elif m["status"] == "identical" and not m.get("dup_keys"):
             key = "same"
-        elif _dups_known(m, partial):
+        elif _dups_known(m):
             key = "dups_known"
         elif _counts_equal(m):
             key = "counts_only"
@@ -305,13 +306,13 @@ def _summary(own: set[str], g: Groups) -> list[str]:
 def _warnings(payload: dict[str, Any], other: set[str]) -> list[str]:
     """What can make a difference look like the PR's: a partial build, or a base that is not main."""
     lines: list[str] = []
-    sample, partial = payload.get("ci_sample") or {}, is_partial(payload)
-    if partial:
+    sample = payload.get("ci_sample") or {}
+    if is_partial(payload):
         period = f" van {_day(sample.get('start'))} t/m {_day(sample.get('end'))}" if sample else ""
         lines += [f"> De CI-build bevat maar een deel van de data{period}. Vergeleken zijn de rijen die prod en de build "
                   "allebei hebben. Totalen en ja/nee-vlaggen over een langere periode kunnen daardoor verschillen zonder "
                   "dat de PR dat doet.", ""]
-    stale = sum(m["model"] in other and _differs(m, partial) for m in payload["datadiff"].get("models") or [])
+    stale = sum(m["model"] in other and _differs(m) for m in payload["datadiff"].get("models") or [])
     if stale:
         lines += [f"> ⚠️ **De vergelijkingsbasis is niet gelijk aan main.** {_count(stale, 'model verschilt', 'modellen verschillen')} "
                   "terwijl het bestand niet in deze PR is gewijzigd, meestal door gemergede wijzigingen die nog niet op prod "
