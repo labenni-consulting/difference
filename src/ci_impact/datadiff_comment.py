@@ -114,7 +114,8 @@ def _counts_equal(m: dict[str, Any]) -> bool:
 def _dups_known(m: dict[str, Any]) -> bool:
     """Equal on the unique keys of a partial build, and no key repeats more often than in prod.
 
-    On a full build such a table has a real difference: the comparison of the whole table found it.
+    On a full build the table counts as different: the check of the whole table already failed, on
+    the duplicate rows or on noise that rounding hides (that check does not round).
     """
     return m["status"] == "identical" and bool(m.get("dup_keys")) and m.get("dup_keys_grown") == 0
 
