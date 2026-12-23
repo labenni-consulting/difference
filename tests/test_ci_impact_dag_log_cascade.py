@@ -11,7 +11,7 @@ from ci_impact.dag_log import (
 
 def _subgraph(**overrides):
     base = {
-        "modified": ["stg_erp__item", "stg_erp__item_component", "exp_item_series"],
+        "modified": ["stg_erp__item", "stg_erp__component", "exp_item_series"],
         "downstream": [
             "dim_item",
             "dim_item_series",
@@ -28,7 +28,7 @@ def _subgraph(**overrides):
             {"from": "dim_item", "to": "int_sales_value_entry"},
             {"from": "int_sales_value_entry", "to": "fct_sales_value_entry"},
             {"from": "fct_sales_txn_line", "to": "agg_sales_txn_line_by_document"},
-            {"from": "stg_erp__item_component", "to": "dim_item_series"},
+            {"from": "stg_erp__component", "to": "dim_item_series"},
             {"from": "dim_item_series", "to": "exp_item_series"},
             {"from": "stg_erp__item", "to": "exp_item_series"},
             {"from": "dim_brand", "to": "exp_item_series"},
@@ -47,7 +47,7 @@ def _subgraph(**overrides):
 def test_modified_roots_excludes_downstream_edits():
     sg = _subgraph()
     assert modified_roots(set(sg["modified"]), sg["edges"]) == [
-        "stg_erp__item_component",
+        "stg_erp__component",
         "stg_erp__item",
     ]
 
@@ -60,7 +60,7 @@ def test_summarize_model_group_collapses_large_layers():
 def test_render_cascade_section_shows_root_spines():
     text = render_cascade_section(_subgraph())
     assert "Why downstream models rebuild:" in text
-    assert text.index("stg_erp__item ★") < text.index("stg_erp__item_component ★")
+    assert text.index("stg_erp__item ★") < text.index("stg_erp__component ★")
     assert "dim_item" in text
     assert "dim_item_series" in text
 
