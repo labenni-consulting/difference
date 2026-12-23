@@ -10,7 +10,7 @@ of the impact page and is mailed to subscribers, so it never holds personal data
 - names that look like personal data (``NAME_PII``) are hidden too, tagged or not;
 - ``comment_allowed_columns`` in the config (name patterns) overrules both for a column, not
   for a model marked as a whole;
-- of the sample rows only the new ones are used, under the same rules per column; the key is
+- sample rows follow the same rules per column; the key is
   one text in the report, and when it cannot be split per column one hidden column hides it all;
 - error texts are never used.
 """
@@ -41,6 +41,10 @@ NAME_PII = re.compile(
     r"|^(name_2|comments?|notes?)$",
     re.I,
 )
+# Numbers that are a code, a key or a moment: their total says nothing.
+NOT_SUMMED = re.compile(
+    r"(^|_)(id|no|nr|number|key|sk|code|year|month|week|quarter|day|date|rank|rn|version|pct|percentage|rate|ratio|"
+    r"avg|average|price|multiplier)(_|$)", re.I)
 _NOT_BUILT = "no built table"
 Visible = Callable[[str, str], bool]  # (model, column)
 Groups = dict[str, list[dict[str, Any]]]  # see ``group_models``
@@ -57,6 +61,8 @@ def _count(n: int, one: str, many: str) -> str:
 def _value(value: Any) -> str:
     if value is None:
         return "_leeg_"
+    if isinstance(value, bool):
+        value = str(value).lower()  # as the database writes it in the value counts
     text = re.sub(r"\s+", " ", str(value)).strip().replace("`", "'").replace("|", "\\|")
     if not text:
         return "_lege tekst_"
@@ -178,55 +184,135 @@ def _table(models: list[dict[str, Any]], partial: bool, max_columns: int) -> lis
     return [*lines, ""]
 
 
-def _values(m: dict[str, Any], visible: Visible, per_column: int, max_columns: int) -> list[str]:
+def _number(value: float) -> str:
+    """A total in Dutch notation: ``2.000.000``, and with decimals below a thousand: ``402,50``."""
+    whole = float(value).is_integer() or abs(value) >= 1000
+    text = f"{value:,.0f}" if whole else f"{value:,.2f}"
+    return text.translate(str.maketrans(",.", ".,"))
+
+
+def _total(c: dict[str, Any]) -> str | None:
+    """``totaal 2.000.000 → 1.900.000 (−5,0%)`` for a column whose values can be added up."""
+    profile = c.get("profile") or {}
+    old, new = ((profile.get(side) or {}).get("sm") for side in ("prod", "ci"))
+    if old is None or new is None or NOT_SUMMED.search(_normalise(c["name"])):
+        return None
+    if round(old, 2) == round(new, 2):
+        return f"totaal blijft {_number(old)}"
+    pct = ""
+    if round(old, 2):
+        change = 100 * (new - old) / abs(old)
+        digits = 0 if abs(change) >= 10 else 1
+        size = f"{abs(change):.{digits}f}".replace(".", ",")
+        sign = "+" if change > 0 else "−"
+        pct = f" ({sign}{size}%)" if float(size.replace(",", ".")) else " (<0,1%)"
+    return f"totaal {_number(old)} → {_number(new)}{pct}"
+
+
+def _changed_values(c: dict[str, Any]) -> tuple[list[str], str]:
+    """What the values of a changed column did, and in how many rows.
+
+    The most common change speaks for the column when it covers half of the changed rows. Below
+    that the total is added, and a change in less than 1 in 20 rows is left out for it.
+    """
+    pairs, changed = c.get("transitions") or [], c.get("changed_rows") or 0
+    if not pairs:
+        return [], ""
+    top, rows = pairs[0], pairs[0].get("rows") or 0
+    pair = f"{_value(top.get('old'))} → {_value(top.get('new'))}"
+    share = rows / changed if changed else 1
+    total = _total(c) if share < 0.5 else None
+    if total and share < 0.05:
+        return [f"veel verschillende waarden, {total} ⁵"], _n(changed)
+    return [pair, *([f"{total} ⁵"] if total else [])], f"{_n(rows)} van {_n(changed)}" if changed else _n(rows)
+
+
+def _values(m: dict[str, Any], visible: Visible, max_columns: int) -> list[str]:
+    """One line per changed, new or dropped column."""
     rows: list[str] = []
     for c in _changes(m)[:max_columns]:
-        name = f"`{c['name']}`"
+        name, count = f"`{c['name']}`", ""
         if c["status"] == "removed":
             rows.append(f"| ➖ {name} | kolom vervalt | |")
             continue
         if c["status"] == "added":
             name = f"➕ {name}"
-            shown = [(_value(v.get("value")), v.get("rows")) for v in c.get("values") or []]
+            top = c.get("values") or []
+            shown = [", ".join(f"{_value(v.get('value'))} ({_n(v.get('rows'))})" for v in top[:3])] if top else []
         else:
-            shown = [(f"{_value(t.get('old'))} → {_value(t.get('new'))}", t.get("rows"))
-                     for t in c.get("transitions") or []]
-        if c.get("type_changed"):
-            rows.append(f"| {name} | type {c.get('type_prod')} → {c.get('type_ci')} | |")
+            shown, count = _changed_values(c)
         if shown and not visible(m["model"], c["name"]):
-            rows.append(f"| {name} | _verborgen_ | |")
-            continue
-        rows += [f"| {name if i == 0 else ''} | {text} | {_n(n)} |" for i, (text, n) in enumerate(shown[:per_column])]
-    return ["| Kolom | Prod → deze PR | Rijen |", "|---|---|---|", *rows, ""] if rows else []
+            shown, count = ["_verborgen_"], ""
+        if c.get("type_changed"):
+            shown.insert(0, f"type {c.get('type_prod')} → {c.get('type_ci')}")
+        if shown:
+            rows.append(f"| {name} | {'<br>'.join(shown)} | {count} |")
+    return ["| Kolom | Vaakste wijziging (prod → deze PR) | Rijen |", "|---|---|---|", *rows, ""] if rows else []
 
 
-def _new_rows(m: dict[str, Any], visible: Visible, max_rows: int, max_columns: int) -> list[str]:
-    """The first new rows, one line each: the key columns, then the other columns."""
-    rows = [r for r in m.get("rows") or [] if r.get("kind") == "added"][:max_rows]
-    if not rows:
-        return []
+def _pick_rows(m: dict[str, Any], columns: list[str], limit: int) -> list[dict[str, Any]]:
+    """Up to ``limit`` sample rows: first one per combination of changed columns, the most common first.
+
+    New and dropped rows get up to 2 places each, so they are never crowded out.
+    """
+    by_kind: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in m.get("rows") or []:
+        by_kind[r.get("kind") or ""].append(r)
+    extra = [r for kind in ("added", "removed") for r in by_kind[kind][:min(2, limit - 1)]]
+    combos: dict[tuple[str, ...], list[dict[str, Any]]] = defaultdict(list)
+    for r in by_kind["changed"]:
+        combo = tuple(c for c in columns if c in (r.get("cells") or {}))
+        if combo:
+            combos[combo].append(r)
+    ordered = sorted(combos.values(), key=len, reverse=True)
+    depth = max(map(len, ordered), default=0)
+    changed = [rows[i] for i in range(depth) for rows in ordered if i < len(rows)]
+    if not changed:
+        extra = [r for kind in ("added", "removed") for r in by_kind[kind][:limit]]
+    extra = extra[:limit]
+    return [*changed[: limit - len(extra)], *extra]
+
+
+def _sample_key(row: dict[str, Any], model: str, keys: list[str], visible: Visible) -> str:
+    """The key of a sample row, with the parts that hold personal data hidden."""
+    shown = [visible(model, k) for k in keys]
+    parts = str(row.get("key")).split(" · ")
+    if len(parts) != len(keys):  # a value holds the separator itself: show all of it or nothing
+        return _value(row.get("key")) if all(shown) else "_verborgen_"
+    # A null in the key arrives as the text "None".
+    return " · ".join(_value(None if v == "None" else v) if ok else "_verborgen_" for v, ok in zip(parts, shown))
+
+
+def _sample_cell(row: dict[str, Any], column: str) -> str:
+    cell = (row.get("cells") or {}).get(column)
+    if cell is None:
+        return "·"
+    if row["kind"] == "changed":
+        return f"{_value(cell.get('old'))} → {_value(cell.get('new'))}"
+    return _value(cell.get("new" if row["kind"] == "added" else "old"))
+
+
+def _sample_rows(m: dict[str, Any], visible: Visible, limit: int, max_columns: int) -> list[str]:
+    """Whole rows next to each other, as on the impact page: which changes belong together."""
     keys = [k.strip() for k in (m.get("key") or "").split(",") if k.strip()]
-    parts = [str(r.get("key")).split(" · ") for r in rows]
-    if keys and any(len(p) != len(keys) for p in parts):  # a key value holds the separator itself
-        parts = [[str(r.get("key"))] for r in rows]
-        heads, shown = [" · ".join(keys)], [all(visible(m["model"], k) for k in keys)]
-    else:
-        heads, shown = keys, [visible(m["model"], k) for k in keys]
-    cells = list(rows[0].get("cells") or {})
-    columns = [c for c in cells if visible(m["model"], c)][:max_columns]
-    if not columns and not any(shown):
+    changed = [c["name"] for c in _changes(m) if c["status"] == "changed" and c.get("changed_rows")]
+    columns = [c for c in changed if visible(m["model"], c)][:max_columns]
+    rows = _pick_rows(m, columns, limit)
+    if rows and not any(r["kind"] == "changed" for r in rows):
+        columns = [c for c in rows[0].get("cells") or {} if visible(m["model"], c)][:max_columns]
+    if not rows or not columns:
         return []
-    lines = []
-    for row, part in zip(rows, parts):
-        # A null in the key arrives as the text "None".
-        key = [_value(None if v == "None" else v) if ok else "_verborgen_" for v, ok in zip(part, shown)]
-        rest = [_value(((row.get("cells") or {}).get(c) or {}).get("new")) for c in columns]
-        lines.append(f"| {' | '.join([*key, *rest])} |")
-    names = [f"`{h}`" for h in heads + columns]
-    left_out = len(cells) - len(columns)
-    title = f"**Nieuwe rijen** ({len(rows)} van {_n(m.get('rows_added') or len(rows))}"
-    title += f", {_count(left_out, 'kolom', 'kolommen')} niet getoond):" if left_out else "):"
-    return [title, "", f"| {' | '.join(names)} |", "|" + "---|" * len(names), *lines, ""]
+    mark = {"changed": "", "added": "➕ ", "removed": "➖ "}
+    head = [" · ".join(f"`{k}`" for k in keys) or "Rij", *(f"`{c}`" for c in columns)]
+    lines = [f"| {' | '.join(head)} |", "|" + "---|" * len(head)]
+    for i, r in enumerate(rows, 1):
+        key = _sample_key(r, m["model"], keys, visible) if keys else str(i)
+        lines.append(f"| {' | '.join([mark[r['kind']] + key, *(_sample_cell(r, c) for c in columns)])} |")
+    counts = [f"{sum(r['kind'] == kind for r in rows)} van {_n(m.get(field))} {word}"
+              for kind, field, word in (("changed", "rows_changed", "gewijzigd"), ("added", "rows_added", "nieuw ➕"),
+                                        ("removed", "rows_removed", "weg ➖"))
+              if any(r["kind"] == kind for r in rows)]
+    return [f"**Voorbeeldrijen** ({', '.join(counts)}; · = gelijk)", "", *lines, ""]
 
 
 def _ancestors(edges: list[dict[str, str]]) -> Callable[[str], set[str]]:
@@ -366,7 +452,7 @@ def _own_section(models: list[dict[str, Any]], partial: bool, visible: Visible, 
     shown, more = _cut(models, max_rows)
     lines = [*_table(shown, partial, 4), *more]
     for m in shown if detail >= 1 else []:
-        values = _values(m, visible, 3, 8) + _new_rows(m, visible, 3, 8)
+        values = _values(m, visible, 8) + _sample_rows(m, visible, 5, 8)
         if values:
             lines += _fold(f"Waarden: <code>{m['model']}</code>", values)
     return lines
@@ -388,7 +474,7 @@ def _folded_sections(g: Groups, partial: bool, visible: Visible, detail: int, ma
         shown, more = _cut(g[key], max_rows)
         body = [intro, "", *_table(shown, partial, 3), *more]
         for m in shown if detail >= 2 else []:
-            values = _values(m, visible, 2, 4) + _new_rows(m, visible, 2, 4)
+            values = _values(m, visible, 4) + _sample_rows(m, visible, 2, 4)
             if values:
                 body += [f"**`{m['model']}`**", "", *values]
         lines += _fold(f"<b>{title}: {_count(len(g[key]), 'tabel', 'tabellen')}</b>", body)
@@ -411,7 +497,7 @@ def _rest(g: Groups, skipped: list[Any], partial: bool, max_rows: int | None) ->
 
 
 def _footnotes(g: Groups) -> list[str]:
-    """The notes for the marks ¹ to ⁴, also when the marked table itself was cut from the comment."""
+    """The notes for the marks ¹ to ⁴ (⁵ is added by ``_render``), also when the marked table itself was cut from the comment."""
     differing = [m for k in ("own", "down", "mix", "noise", "other") for m in g[k]]
     notes = []
     rates = sorted({m["sampled"]["keep_one_in"] for m in differing + g["same"] + g["dups_known"] if m.get("sampled")})
@@ -440,14 +526,17 @@ def _render(payload: dict[str, Any], changed_files: set[str], page_url: str | No
     other = modified - own
     g = group_models(payload, own, other)
     partial = is_partial(payload)
+    tables = [*_own_section(g["own"], partial, visible, detail, max_rows),
+              *_folded_sections(g, partial, visible, detail, max_rows)]
+    totals = ["<sub>⁵ Totaal van alle vergeleken rijen, ook de ongewijzigde.</sub>", ""]
     return "\n".join([
         *lines,
         *_summary(own, g),
         *_warnings(payload, other),
-        *_own_section(g["own"], partial, visible, detail, max_rows),
-        *_folded_sections(g, partial, visible, detail, max_rows),
+        *tables,
         *_rest(g, dd.get("skipped") or [], partial, max_rows),
         *_footnotes(g),
+        *(totals if any(" ⁵ |" in line for line in tables) else []),
     ])
 
 

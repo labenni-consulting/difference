@@ -30,6 +30,8 @@ are left out when it is marked `meta.pii: true` anywhere in the project (on prod
 Codes that point to an employee (`salesperson_code`, `purchaser_code`, `buyer_code`, `user_id`) are shown, unless marked.
 A model, seed or source marked as a whole hides the columns its YAML names in every model. `comment_allowed_columns` can show such
 a column again in other models, not in the marked model itself. A `ci_impact.json` without a PII list gives counts only.
+Each table gets one line per column with its most common change (and the total of an amount when no change covers half of the changed
+rows), then a few whole example rows next to each other, new rows marked ➕ and dropped rows ➖.
 `files.txt` should also name the old path of a renamed model file, or the old model is listed as removed outside this PR.
 
 ### The whole PR comment in CI
