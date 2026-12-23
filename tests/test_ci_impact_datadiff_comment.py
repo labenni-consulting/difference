@@ -337,6 +337,19 @@ def test_values_cannot_break_the_table():
     assert row == "| `x` | `a\\|b'c d` → `" + "y" * 39 + "…` | 10 van 10 |"
 
 
+@pytest.mark.parametrize("old, new, shown", [
+    ("a" * 60 + "OLD", "a" * 60 + "NEW", "`…aaaaaaaaaaOLD` → `…aaaaaaaaaaNEW`"),
+    ("a" * 60, "a" * 60 + "NEW", "`…aaaaaaaaaa` → `…aaaaaaaaaaNEW`"),
+    ("a" * 60 + "x" * 50, "a" * 60 + "NEW", "`…aaaaaaaaaa" + "x" * 28 + "…` → `…aaaaaaaaaaNEW`"),
+    ("OLD" + "a" * 60, "NEW" + "a" * 60, "`OLD" + "a" * 36 + "…` → `NEW" + "a" * 36 + "…`"),
+    ("|" * 25 + "OLD" + "a" * 20, "|" * 25 + "NEW" + "a" * 20, "OLD" + "a" * 15 + "…` → `…" + "\\|" * 10 + "NEW"),
+    ("a" * 30 + "OLD", "a" * 30 + "NEW", "`" + "a" * 30 + "OLD` → `" + "a" * 30 + "NEW`"),
+    ("a" * 60, None, "`" + "a" * 39 + "…` → _leeg_")])
+def test_long_texts_show_where_they_differ(old, new, shown):
+    md = _md(_payload([_model("fct_a", key="id", columns=[_col("x", old, new)], rows=[_chg("1", x=(old, new))])]))
+    assert md.count(shown) == 2  # in the column table and in the example row
+
+
 def test_long_comment_drops_detail_before_tables():
     cols = [_col(f"c{i}", "v" * 40, "w" * 40) for i in range(8)]
     models = [_model("fct_a", columns=cols)] + [

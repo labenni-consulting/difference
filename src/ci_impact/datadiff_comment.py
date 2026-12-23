@@ -23,6 +23,7 @@ import re
 import sys
 from collections import defaultdict
 from fnmatch import fnmatch
+from os.path import commonprefix
 from pathlib import Path
 from typing import Any, Callable
 
@@ -31,6 +32,7 @@ from .triage import has_value_change, is_partial, triage
 
 MAX_CHARS = 60_000  # GitHub refuses a comment above 65,536
 MAX_CELL = 40
+LEAD = 10  # characters shown before the first difference of two long texts
 # Matched against the normalised name (see ``_normalise``). The anchored ones are too common as part of a
 # business column (``location_name_2``, ``credit_note_no``).
 NAME_PII = re.compile(
@@ -58,17 +60,36 @@ def _count(n: int, one: str, many: str) -> str:
     return f"{n} {one if n == 1 else many}"
 
 
-def _value(value: Any) -> str:
-    if value is None:
-        return "_leeg_"
+def _clean(value: Any) -> str:
     if isinstance(value, bool):
         value = str(value).lower()  # as the database writes it in the value counts
-    text = re.sub(r"\s+", " ", str(value)).strip().replace("`", "'").replace("|", "\\|")
+    return re.sub(r"\s+", " ", str(value)).strip()
+
+
+def _value(value: Any, start: int = 0) -> str:
+    """One value as code, cut at ``MAX_CELL``; ``start`` leaves out the text before it."""
+    if value is None:
+        return "_leeg_"
+    text = _clean(value)
     if not text:
         return "_lege tekst_"
+    if start:
+        text = "…" + text[start:]
+    text = text.replace("`", "'").replace("|", "\\|")
     if len(text) > MAX_CELL:
         text = text[: MAX_CELL - 1].rstrip("\\") + "…"
     return f"`{text}`"
+
+
+def _pair(old: Any, new: Any) -> str:
+    """``old → new``; long texts that first differ near or after the cut start just before that point."""
+    start = 0
+    if old is not None and new is not None:
+        a, b = _clean(old), _clean(new)
+        same = len(commonprefix([a, b]))
+        if a and b and a != b and max(len(a), len(b)) > MAX_CELL and same > MAX_CELL // 2:
+            start = same - LEAD
+    return f"{_value(old, start)} → {_value(new, start)}"
 
 
 def _fold(title: str, body: list[str]) -> list[str]:
@@ -219,7 +240,7 @@ def _changed_values(c: dict[str, Any]) -> tuple[list[str], str]:
     if not pairs:
         return [], ""
     top, rows = pairs[0], pairs[0].get("rows") or 0
-    pair = f"{_value(top.get('old'))} → {_value(top.get('new'))}"
+    pair = _pair(top.get("old"), top.get("new"))
     share = rows / changed if changed else 1
     total = _total(c) if share < 0.5 else None
     if total and share < 0.05:
@@ -288,7 +309,7 @@ def _sample_cell(row: dict[str, Any], column: str) -> str:
     if cell is None:
         return "·"
     if row["kind"] == "changed":
-        return f"{_value(cell.get('old'))} → {_value(cell.get('new'))}"
+        return _pair(cell.get("old"), cell.get("new"))
     return _value(cell.get("new" if row["kind"] == "added" else "old"))
 
 
