@@ -35,7 +35,7 @@ a column again in other models, not in the marked model itself. A `ci_impact.jso
 ### The whole PR comment in CI
 
 ```bash
-if [ -f ci_impact.json ]; then
+if [ -s ci_impact.json ]; then
   rc=0; python -m ci_impact check-report --input ci_impact.json --head-sha "$PR_HEAD_SHA" || rc=$?
   case $rc in 0) ;; 3) rm -f ci_impact.json ;; *) exit "$rc" ;; esac
 fi
