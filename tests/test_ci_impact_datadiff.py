@@ -384,6 +384,25 @@ def test_composite_duplicate_is_per_full_key(con):
     assert r["rows_same"] == 1 and r["rows_changed"] == 1
 
 
+@pytest.mark.parametrize("ci_ids, grown", [
+    ((1, 1, 2, 3), 0), ((1, 1, 2), 0), ((1,) * 500 + (2, 3), 1), ((1, 2, 2, 3), 1), ((1, 1, 2, 3, None, None), 1)])
+def test_partial_build_counts_keys_that_repeat_more_often_than_in_prod(con, ci_ids, grown):
+    con.execute("create table prod.g as select * from (values (1),(1),(2),(3),(4),(4),(4)) x(id)")
+    con.execute("create table ci.g (id int)")
+    con.executemany("insert into ci.g values (?)", [(i,) for i in ci_ids])
+    r = D.diff_model(runner(con), model="g", prod=("prod", "g"), ci=("ci", "g"),
+                     primary_key="id", dialect="duckdb", ci_partial=True)
+    assert r["dup_keys"] and r["dup_keys_grown"] == grown
+
+
+def test_full_build_does_not_clear_a_change_inside_a_duplicate_key(con):
+    con.execute("create table prod.f as select * from (values (1,1),(1,2),(2,5)) x(id,v)")
+    con.execute("create table ci.f as select * from (values (1,1),(1,99),(2,5)) x(id,v)")
+    r = D.diff_model(runner(con), model="f", prod=("prod", "f"), ci=("ci", "f"), primary_key="id", dialect="duckdb")
+    assert r["status"] == "identical" and r["dup_keys"] == {"prod": 1, "ci": 1}
+    assert "dup_keys_grown" not in r  # nothing grew, but the rows differ: the comment must report it
+
+
 def test_walk_does_not_skip_children_of_a_model_with_duplicate_keys():
     def one(m):
         base = {"model": m, "rows_changed": 0, "rows_added": 0, "rows_removed": 0}

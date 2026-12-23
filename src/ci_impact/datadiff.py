@@ -302,6 +302,24 @@ def _dup_keys(run: Run, src: str, keys: list[str]) -> int:
     return int(run(f"select count(*) as n from (select 1 from {src} t group by {cols} having count(*) > 1) d")[0]["n"])
 
 
+def _dup_keys_grown(run: Run, prod_src: str, ci_src: str, keys: list[str]) -> int | None:
+    """Repeated keys that have more rows in the CI build than in prod; ``None`` when unknown.
+
+    The number of repeated keys alone hides a key that repeats more often, or another key that repeats.
+    """
+    cols = ", ".join(f"t.{q(k)} as k{i}" for i, k in enumerate(keys))
+    names = ", ".join(f"k{i}" for i in range(len(keys)))
+    sql = (
+        f"select count(*) as n from (select 1 from (select {cols}, 1 as p, 0 as c from {prod_src} t "
+        f"union all select {cols}, 0 as p, 1 as c from {ci_src} t) u "
+        f"group by {names} having sum(c) > 1 and sum(c) > sum(p)) d"
+    )
+    try:
+        return int(run(sql)[0]["n"])
+    except Exception:  # noqa: BLE001 — e.g. a key whose type changed; must not hide the diff itself
+        return None
+
+
 def _without_dup_keys(src: str, keys: list[str], both_sides: list[str]) -> str:
     """``src`` minus every key that occurs more than once on either side.
 
@@ -444,6 +462,8 @@ def _diff_model(
         dp, dc = _dup_keys(run, prod_src, keys), _dup_keys(run, ci_src, keys)
         if dp or dc:
             out["dup_keys"] = {"prod": dp, "ci": dc}
+            if ci_partial:
+                out["dup_keys_grown"] = _dup_keys_grown(run, prod_src, ci_src, keys)
             prod_src, ci_src = (
                 _without_dup_keys(prod_src, keys, [prod_src, ci_src]),
                 _without_dup_keys(ci_src, keys, [prod_src, ci_src]),
