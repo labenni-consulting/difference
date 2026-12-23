@@ -208,6 +208,40 @@ def test_sample_rows_and_errors_never_reach_the_comment():
     assert "**Niet gebouwd in de CI (1):** `fct_c`" in md
 
 
+def _new(key, **cells):
+    return {"key": key, "kind": "added", "cells": {c: {"old": None, "new": v} for c, v in cells.items()}}
+
+
+def test_new_rows_show_key_and_values():
+    rows = [{"key": "9 · x", "kind": "changed", "cells": {"amt": {"old": "CHANGED", "new": "CHANGED"}}},
+            _new("51 · None", amt="35.10", n=0), *[_new(f"{i} · web", amt="1.00", n=i) for i in range(5)]]
+    md = _md(_payload([_model("fct_a", key="week, area", rows_added=6, rows=rows)]))
+    assert "**Nieuwe rijen** (3 van 6):\n\n| `week` | `area` | `amt` | `n` |\n|---|---|---|---|\n" in md
+    assert "| `51` | _leeg_ | `35.10` | `0` |" in md
+    assert "| `1` | `web` |" in md and "| `2` | `web` |" not in md and "CHANGED" not in md
+
+
+def test_new_rows_hide_personal_data():
+    def md(key, model="fct_a", **cells):
+        return _md(_payload([_model(model, key=key, rows_added=1, rows=[_new("SECRET · 7", **cells)])], modified=(model,)),
+                   files=(f"models/{model}.sql",))
+
+    text = md("secret_tag, line_no", amt="1.00", last_name="SECRET")
+    assert "SECRET" not in text and "last_name" not in text
+    assert "| _verborgen_ | `7` | `1.00` |" in text and "1 kolom niet getoond" in text
+    assert "Nieuwe rijen**" not in md("secret_tag, email", last_name="SECRET")
+    unsplit = md("secret_tag, line_no, x", amt="1.00")
+    assert "SECRET" not in unsplit and "| _verborgen_ | `1.00` |" in unsplit
+    assert "SECRET" not in md("a, b", "pii_model", amt="SECRET")
+
+
+def test_new_rows_of_a_key_that_holds_the_separator_or_without_a_key():
+    row = _new("a · b · c", amt="1.00")
+    assert "| `x · y` | `amt` |" in _md(_payload([_model("fct_a", key="x, y", rows_added=1, rows=[row])]))
+    md = _md(_payload([_model("fct_a", "new", key=None, rows_added=1, rows=[row])]))
+    assert "| `amt` |\n|---|\n| `1.00` |" in md
+
+
 def test_groups_follow_the_cause():
     names = ("fct_a", "stale", "stale_below", "below_a", "below_both", "below_stale")
     models = [_model(n, columns=[_col("x")], origin="own" if n in ("fct_a", "stale", "stale_below") else "inherited",

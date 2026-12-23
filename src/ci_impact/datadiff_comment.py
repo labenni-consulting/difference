@@ -10,7 +10,9 @@ of the impact page and is mailed to subscribers, so it never holds personal data
 - names that look like personal data (``NAME_PII``) are hidden too, tagged or not;
 - ``comment_allowed_columns`` in the config (name patterns) overrules both for a column, not
   for a model marked as a whole;
-- sample rows and error texts are never used.
+- of the sample rows only the new ones are used, under the same rules per column; the key is
+  one text in the report, and when it cannot be split per column one hidden column hides it all;
+- error texts are never used.
 """
 from __future__ import annotations
 
@@ -198,6 +200,35 @@ def _values(m: dict[str, Any], visible: Visible, per_column: int, max_columns: i
     return ["| Kolom | Prod → deze PR | Rijen |", "|---|---|---|", *rows, ""] if rows else []
 
 
+def _new_rows(m: dict[str, Any], visible: Visible, max_rows: int, max_columns: int) -> list[str]:
+    """The first new rows, one line each: the key columns, then the other columns."""
+    rows = [r for r in m.get("rows") or [] if r.get("kind") == "added"][:max_rows]
+    if not rows:
+        return []
+    keys = [k.strip() for k in (m.get("key") or "").split(",") if k.strip()]
+    parts = [str(r.get("key")).split(" · ") for r in rows]
+    if keys and any(len(p) != len(keys) for p in parts):  # a key value holds the separator itself
+        parts = [[str(r.get("key"))] for r in rows]
+        heads, shown = [" · ".join(keys)], [all(visible(m["model"], k) for k in keys)]
+    else:
+        heads, shown = keys, [visible(m["model"], k) for k in keys]
+    cells = list(rows[0].get("cells") or {})
+    columns = [c for c in cells if visible(m["model"], c)][:max_columns]
+    if not columns and not any(shown):
+        return []
+    lines = []
+    for row, part in zip(rows, parts):
+        # A null in the key arrives as the text "None".
+        key = [_value(None if v == "None" else v) if ok else "_verborgen_" for v, ok in zip(part, shown)]
+        rest = [_value(((row.get("cells") or {}).get(c) or {}).get("new")) for c in columns]
+        lines.append(f"| {' | '.join([*key, *rest])} |")
+    names = [f"`{h}`" for h in heads + columns]
+    left_out = len(cells) - len(columns)
+    title = f"**Nieuwe rijen** ({len(rows)} van {_n(m.get('rows_added') or len(rows))}"
+    title += f", {_count(left_out, 'kolom', 'kolommen')} niet getoond):" if left_out else "):"
+    return [title, "", f"| {' | '.join(names)} |", "|" + "---|" * len(names), *lines, ""]
+
+
 def _ancestors(edges: list[dict[str, str]]) -> Callable[[str], set[str]]:
     parents: dict[str, set[str]] = defaultdict(set)
     for e in edges:
@@ -335,7 +366,7 @@ def _own_section(models: list[dict[str, Any]], partial: bool, visible: Visible, 
     shown, more = _cut(models, max_rows)
     lines = [*_table(shown, partial, 4), *more]
     for m in shown if detail >= 1 else []:
-        values = _values(m, visible, 3, 8)
+        values = _values(m, visible, 3, 8) + _new_rows(m, visible, 3, 8)
         if values:
             lines += _fold(f"Waarden: <code>{m['model']}</code>", values)
     return lines
@@ -357,7 +388,7 @@ def _folded_sections(g: Groups, partial: bool, visible: Visible, detail: int, ma
         shown, more = _cut(g[key], max_rows)
         body = [intro, "", *_table(shown, partial, 3), *more]
         for m in shown if detail >= 2 else []:
-            values = _values(m, visible, 2, 4)
+            values = _values(m, visible, 2, 4) + _new_rows(m, visible, 2, 4)
             if values:
                 body += [f"**`{m['model']}`**", "", *values]
         lines += _fold(f"<b>{title}: {_count(len(g[key]), 'tabel', 'tabellen')}</b>", body)
