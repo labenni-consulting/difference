@@ -32,6 +32,22 @@ A model, seed or source marked as a whole hides the columns its YAML names in ev
 a column again in other models, not in the marked model itself. A `ci_impact.json` without a PII list gives counts only.
 `files.txt` should also name the old path of a renamed model file, or the old model is listed as removed outside this PR.
 
+### The whole PR comment in CI
+
+```bash
+if [ -s ci_impact.json ]; then
+  rc=0; python -m ci_impact check-report --input ci_impact.json --head-sha "$PR_HEAD_SHA" || rc=$?
+  case $rc in 0) ;; 3) rm -f ci_impact.json ;; *) exit "$rc" ;; esac
+fi
+python -m ci_impact pr-comment --pr 123 --input ci_impact.json --page-url https://... --output comment.md
+```
+
+`check-report` exits 3 when the report is of another commit than the PR head; any other non-zero code is a failure.
+`pr-comment` reads the PR's files from
+GitHub (`GITHUB_TOKEN`, `GITHUB_REPOSITORY`) and writes the comment above. If that fails it writes only the link; without
+a report it writes a short note. It sets the step output `only_update`: `true` for that note, which should replace an
+older comment but not start a new one.
+
 ## Development
 
 ```bash

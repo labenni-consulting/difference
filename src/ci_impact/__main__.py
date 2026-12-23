@@ -1,6 +1,6 @@
 """Subcommand dispatcher: ``python -m ci_impact <subcommand> [args...]``.
 
-Each subcommand maps to a CLI module's ``main()``. The subcommand token is
+Each subcommand maps to a function of a CLI module. The subcommand token is
 stripped from ``sys.argv`` so each module's argparse sees only its own args.
 """
 from __future__ import annotations
@@ -15,6 +15,7 @@ from . import (
     enrich_datadiff,
     enrich_rowstats,
     post_comment,
+    pr_comment,
     publish,
     render,
     report,
@@ -29,6 +30,8 @@ _CMDS = {
     "enrich-rowstats": enrich_rowstats.main,
     "datadiff-comment": datadiff_comment.main,
     "post-comment": post_comment.main,
+    "pr-comment": pr_comment.main,
+    "check-report": pr_comment.check_main,
     "verify": verify.main,
     "render": render.main,
     "publish": publish.main,
