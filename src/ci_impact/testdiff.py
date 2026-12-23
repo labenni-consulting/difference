@@ -4,15 +4,15 @@ A dbt data test is a query that returns failing rows. For every test a PR edits 
 module runs that query itself — whether or not slim CI ran the test — and compares
 the result rows:
 
-* **CI vs prod** — the PR's test SQL on the tables this PR built (``ci_db``) against
+* **CI vs prod** — the PR's test SQL on the tables this PR built (the CI catalog) against
   the same SQL on the prod tables. Tables of unmodified models read prod on both sides;
   a modified model without a CI table makes the CI side an error.
 * **old vs new** — the test as it is on the base branch against the PR's version, both
   on prod tables. The old version is a copy of the base-branch file that CI compiles
   next to the new one under the name ``<old_prefix><test name>``.
 
-Every query runs in one DuckDB connection with the CI build file attached as
-``ci_db`` and prod attached read-only as ``prod_pg`` (and/or ``prod_cache``).
+Every query runs in one DuckDB connection with the CI build file and prod attached
+read-only under the catalog names the build's views use (see :mod:`.duckdb_attach`).
 Relation names in the compiled SQL are rewritten by (schema, table) to those
 catalogs; a name that cannot be placed is an error, never a silent wrong table.
 
@@ -27,11 +27,13 @@ from __future__ import annotations
 
 import re
 import threading
+import time
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 from pathlib import Path
 from typing import Any, Callable
 
-from .datadiff import _jsonable, clean_sql_diff, lit, q
+from .datadiff import _jsonable, clean_sql_diff, progress, q
+from .duckdb_attach import attach_ci, attach_prod, connect, prod_catalog_name, prod_database
 
 Rel = tuple[str, str, str]  # (catalog, schema, table)
 Run = Callable[[str], list[dict[str, Any]]]
@@ -148,7 +150,7 @@ class Placer:
 
 
 def rewrite(sql: str, index: dict[tuple[str, str], str], place: Callable[[str, tuple[str, str]], Rel | None]) -> tuple[str, list[str], set[str]]:
-    """Point every quoted 3-part relation at its catalog. Returns (sql, unmapped names, uids placed in ci_db)."""
+    """Point every quoted 3-part relation at its catalog. Returns (sql, unmapped names, uids placed in the CI catalog)."""
     unmapped: list[str] = []
     used: set[str] = set()
 
@@ -372,6 +374,7 @@ def build_test_diffs(
             tests.append({"name": node.get("name", uid), "unique_id": uid, "status": "skipped",
                           "reason": f"only the first {max_tests} changed tests are run"})
             continue
+        started = time.monotonic()
         try:
             tests.append(diff_test(
                 run, uid=uid, node=node, old_node=old_by_name.get(node.get("name", "")), index=index,
@@ -381,6 +384,7 @@ def build_test_diffs(
             ))
         except Exception as exc:  # noqa: BLE001 — one test must not sink the others
             tests.append({"name": node.get("name", uid), "unique_id": uid, "status": "error", "reason": scrub_dsn(str(exc), None)})
+        progress("testdiff", node.get("name", uid), started, tests[-1].get("status"))
     return {"enabled": True, "reason": None, "tests": tests}
 
 
@@ -402,29 +406,23 @@ def build(
     if not test_uids:
         return {"enabled": False, "reason": "no changed tests", "tests": []}
     try:
-        import duckdb
-
-        conn = duckdb.connect(":memory:")
+        conn = connect()
     except Exception as exc:  # noqa: BLE001
         return {"enabled": False, "reason": str(exc), "tests": []}
     try:
         ci_catalog = None
         if duckdb_path and Path(duckdb_path).exists():
-            conn.execute(f"ATTACH {lit(str(duckdb_path))} AS ci_db (READ_ONLY)")
-            ci_catalog = "ci_db"
-        prod_catalogs: list[str] = []
-        pg_err = None
+            ci_catalog = attach_ci(conn, Path(duckdb_path), current, prod_database(cfg, prod_baseline))
         timeout_s = float(cfg.get("test_diff_timeout_s", DEFAULT_TIMEOUT_S))
-        if dsn:
-            try:
-                conn.execute("INSTALL postgres; LOAD postgres;")
-                conn.execute(f"ATTACH {lit(with_statement_timeout(dsn, timeout_s))} AS prod_pg (TYPE POSTGRES, READ_ONLY)")
-                prod_catalogs.append("prod_pg")
-            except Exception as exc:  # noqa: BLE001
-                pg_err = scrub_dsn(scrub_dsn(str(exc), dsn), with_statement_timeout(dsn, timeout_s))
-        if prod_duckdb_path and Path(prod_duckdb_path).exists():
-            conn.execute(f"ATTACH {lit(str(prod_duckdb_path))} AS prod_cache (READ_ONLY)")
-            prod_catalogs.append("prod_cache")
+        timed_dsn = with_statement_timeout(dsn, timeout_s) if dsn else None
+        prod_catalogs, pg_err = attach_prod(
+            conn,
+            pg_dsn=timed_dsn,
+            prod_duckdb_path=Path(prod_duckdb_path) if prod_duckdb_path else None,
+            alias=prod_catalog_name(cfg, prod_baseline, ci_catalog or "ci_db"),
+        )
+        if pg_err and dsn:
+            pg_err = scrub_dsn(scrub_dsn(pg_err, dsn), timed_dsn)
         if not prod_catalogs:
             return {"enabled": False, "reason": pg_err or "no prod source (no pg dsn or prod duckdb cache)", "tests": []}
 
