@@ -40,7 +40,7 @@ def test_own_table_shows_counts_and_values():
              page_url="https://x/ci/diff?pr=1")
     assert "**Deze PR wijzigt 1 model:** 1 met verschil, 0 gelijk, 0 niet vergeleken." in md
     assert "| `fct_a` | 10 van 100 (10%) ¹ | 0 | `status_code` (10) |" in md
-    assert "| `status_code` | _leeg_ → `N/A` | 10 |" in md
+    assert "| `status_code` | _leeg_ → `N/A` | 10 van 10 |" in md
     assert "1 op de 20" in md and "https://x/ci/diff?pr=1" in md
 
 
@@ -208,6 +208,90 @@ def test_sample_rows_and_errors_never_reach_the_comment():
     assert "**Niet gebouwd in de CI (1):** `fct_c`" in md
 
 
+def _new(key, **cells):
+    return {"key": key, "kind": "added", "cells": {c: {"old": None, "new": v} for c, v in cells.items()}}
+
+
+def _chg(key, **cells):
+    return {"key": key, "kind": "changed", "cells": {c: {"old": o, "new": n} for c, (o, n) in cells.items()}}
+
+
+def _amount(name, old, new, *, rows, changed, kind="number"):
+    side = lambda v: {"kind": kind, "sm": v}  # noqa: E731
+    return {"name": name, "status": "changed", "changed_rows": changed, "profile": {"prod": side(old), "ci": side(new)},
+            "transitions": [{"old": "2.00", "new": "1.00", "rows": rows}, {"old": "9", "new": "8", "rows": 1}]}
+
+
+@pytest.mark.parametrize("rows, cell", [
+    (50, "`2.00` → `1.00` | 50 van 100 |"),
+    (49, "`2.00` → `1.00`<br>totaal 2.000.000 → 1.900.000 (−5,0%) ⁵ | 49 van 100 |"),
+    (5, "`2.00` → `1.00`<br>totaal 2.000.000 → 1.900.000 (−5,0%) ⁵ | 5 van 100 |"),
+    (4, "veel verschillende waarden, totaal 2.000.000 → 1.900.000 (−5,0%) ⁵ | 100 |")])
+def test_total_when_no_change_speaks_for_the_column(rows, cell):
+    md = _md(_payload([_model("fct_a", columns=[_amount("amt", 2000000.4, 1900000.2, rows=rows, changed=100)])]))
+    assert f"| `amt` | {cell}" in md
+    assert ("⁵ Totaal van alle vergeleken rijen" in md) is (rows < 50)
+
+
+@pytest.mark.parametrize("old, new, text", [
+    (402.5, 410.0, "totaal 402,50 → 410 (+1,9%)"), (-100, -150, "totaal -100 → -150 (−50%)"), (0, 5, "totaal 0 → 5 ⁵"),
+    (7, 7.001, "totaal blijft 7 ⁵"), (1e6, 1e6 + 1, "totaal 1.000.000 → 1.000.001 (<0,1%)")])
+def test_total_is_written_in_dutch(old, new, text):
+    assert text in _md(_payload([_model("fct_a", columns=[_amount("amt", old, new, rows=1, changed=100)])]))
+
+
+@pytest.mark.parametrize("column", ["line_type_id", "document_no", "iso_week", "date_key", "unit_price"])
+def test_codes_and_moments_are_not_added_up(column):
+    md = _md(_payload([_model("fct_a", columns=[_amount(column, 10, 20, rows=1, changed=100)])]))
+    assert "totaal" not in md and "`2.00` → `1.00` | 1 van 100 |" in md
+
+
+def test_total_of_personal_data_is_hidden():
+    md = _md(_payload([_model("fct_a", columns=[_amount("secret_tag", 10, 20, rows=1, changed=100)])]))
+    assert "totaal" not in md and "⁵" not in md and "| `secret_tag` | _verborgen_ | |" in md.replace("|  |", "| |")
+
+
+def test_example_rows_show_which_changes_belong_together():
+    rows = [*[_chg(f"CM · {i}", amt=("1", "2")) for i in range(6)], _chg("CM · 80", kind=(True, False)),
+            _chg("CM · 90", amt=("0", "3"), kind=(2, 5)), *[_new(f"None · {i}", amt="7", kind=1) for i in range(3)]]
+    md = _md(_payload([_model("fct_a", key="source, line_no", rows_changed=8, rows_added=3, rows=rows,
+                              columns=[_col("amt"), _col("kind", rows=2)])]))
+    assert "**Voorbeeldrijen** (3 van 8 gewijzigd, 2 van 3 nieuw ➕; · = gelijk)" in md
+    table = md[md.index("| `source` · `line_no` |"):].splitlines()[:7]
+    assert table == ["| `source` · `line_no` | `amt` | `kind` |", "|---|---|---|", "| `CM` · `0` | `1` → `2` | · |",
+                     "| `CM` · `80` | · | `true` → `false` |", "| `CM` · `90` | `0` → `3` | `2` → `5` |",
+                     "| ➕ _leeg_ · `0` | `7` | `1` |", "| ➕ _leeg_ · `1` | `7` | `1` |"]
+
+
+def test_only_new_or_dropped_rows_show_their_own_columns():
+    gone = {"key": "8", "kind": "removed", "cells": {"amt": {"old": "5", "new": None}, "last_name": {"old": "SECRET", "new": None}}}
+    md = _md(_payload([_model("fct_a", key="id", rows_changed=0, rows_added=1, rows_removed=1,
+                              rows=[_new("7", amt="4", last_name="SECRET"), gone])]))
+    assert "(1 van 1 nieuw ➕, 1 van 1 weg ➖; · = gelijk)" in md
+    assert "| `id` | `amt` |\n|---|---|\n| ➕ `7` | `4` |\n| ➖ `8` | `5` |" in md and "SECRET" not in md
+
+
+def test_example_rows_hide_personal_data():
+    def md(key, model="fct_a", text="SECRET · 7", **cells):
+        rows = [_new(text, **cells), _chg(text, **{c: ("SECRET0", v) for c, v in cells.items() if v == "SECRET"})]
+        return _md(_payload([_model(model, key=key, rows_added=1, rows=rows, columns=[_col("last_name", "SECRET", "SECRET")])],
+                            modified=(model,)), files=(f"models/{model}.sql",))
+
+    text = md("secret_tag, line_no", amt="1.00", last_name="SECRET")
+    assert "SECRET" not in text and "| ➕ _verborgen_ · `7` | `1.00` |" in text
+    assert "Voorbeeldrijen" not in md("a, line_no", last_name="SECRET", text="x · 7")
+    unsplit = md("secret_tag, line_no, x", amt="1.00")
+    assert "SECRET" not in unsplit and "| ➕ _verborgen_ | `1.00` |" in unsplit
+    assert "SECRET" not in md("a, b", "pii_model", amt="SECRET")
+
+
+def test_key_that_holds_the_separator_and_table_without_a_key():
+    row = _new("a · b · c", amt="1.00")
+    assert "| ➕ `a · b · c` | `1.00` |" in _md(_payload([_model("fct_a", key="x, y", rows_added=1, rows=[row])]))
+    md = _md(_payload([_model("fct_a", "new", key=None, rows_added=1, rows=[row])]))
+    assert "| Rij | `amt` |\n|---|---|\n| ➕ 1 | `1.00` |" in md
+
+
 def test_groups_follow_the_cause():
     names = ("fct_a", "stale", "stale_below", "below_a", "below_both", "below_stale")
     models = [_model(n, columns=[_col("x")], origin="own" if n in ("fct_a", "stale", "stale_below") else "inherited",
@@ -250,7 +334,7 @@ def test_failed_datadiff_and_missing_page_are_said():
 def test_values_cannot_break_the_table():
     md = _md(_payload([_model("fct_a", columns=[_col("x", "a|b`c\nd", "y" * 99)])]))
     row = next(line for line in md.splitlines() if line.startswith("| `x`"))
-    assert row == "| `x` | `a\\|b'c d` → `" + "y" * 39 + "…` | 10 |"
+    assert row == "| `x` | `a\\|b'c d` → `" + "y" * 39 + "…` | 10 van 10 |"
 
 
 def test_long_comment_drops_detail_before_tables():
