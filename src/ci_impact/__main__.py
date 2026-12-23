@@ -1,6 +1,6 @@
 """Subcommand dispatcher: ``python -m ci_impact <subcommand> [args...]``.
 
-Each subcommand maps to a CLI module's ``main()``. The subcommand token is
+Each subcommand maps to a function of a CLI module. The subcommand token is
 stripped from ``sys.argv`` so each module's argparse sees only its own args.
 """
 from __future__ import annotations

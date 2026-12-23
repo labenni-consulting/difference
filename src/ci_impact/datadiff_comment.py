@@ -401,7 +401,7 @@ def _render(payload: dict[str, Any], changed_files: set[str], page_url: str | No
     dd = payload.get("datadiff") or {}
     lines = _head(payload, changed_files, page_url)
     if not dd.get("enabled"):
-        return "\n".join([*lines, "De datavergelijking is in deze run niet gelukt; zie het log van de job `CI impact report`.", ""])
+        return "\n".join([*lines, "De datavergelijking is in deze run niet gelukt; zie het log van de CI-run.", ""])
 
     modified = set(payload.get("modified") or [])
     path = {m["name"]: m.get("path") for m in payload.get("models") or []}

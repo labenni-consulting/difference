@@ -7,7 +7,8 @@ Three texts, so a CI job always has something true to post:
 - a note that the latest push has no report. It replaces an older comment, but is no reason
   to post a new one: the step output ``only_update=true`` tells the workflow so.
 
-``check-report`` is the guard in front of it: a stored report can be of an earlier push.
+``check-report`` is the guard in front of it: a stored report can be of an earlier push. It exits 0 for the
+latest push and ``STALE`` for another commit; any other code is a failure.
 """
 from __future__ import annotations
 
@@ -15,11 +16,13 @@ import argparse
 import json
 import os
 import sys
+import traceback
 from pathlib import Path
 
 from .datadiff_comment import build_comment
 from .gh_comment import list_paginated
 
+STALE = 3  # check-report: report of another commit; a crash exits 1, argparse 2
 TITLE = "### 🔍 Impact op de data"
 NO_REPORT = (f"{TITLE}\n\nVoor de laatste push is er geen impactrapport, dus ook geen datavergelijking. "
              "Zie het log van de CI-run.\n")
@@ -49,6 +52,7 @@ def comment_text(report: Path, *, repo: str, pr: str, token: str, page_url: str 
             raise ValueError(f"GitHub lists no files for PR {pr}")
         return build_comment(json.loads(report.read_text()), changed_files=files, page_url=page_url), False
     except Exception as exc:  # noqa: BLE001 - whatever breaks here, the PR keeps its link
+        traceback.print_exc()
         print(f"::warning::Data diff for the PR comment could not be written ({type(exc).__name__}: {exc}); "
               "the comment has only the link.")
         return _link_only(page_url), False
@@ -64,11 +68,13 @@ def is_of_commit(report: Path, head_sha: str) -> bool:
 
 
 def check_main() -> int:
-    parser = argparse.ArgumentParser(description="Exit 1 when ci_impact.json is not of the given commit")
+    """0: the report may be used; ``STALE``: it is of another commit. An unreadable report raises."""
+    parser = argparse.ArgumentParser(description=f"Exit {STALE} when ci_impact.json is of another commit; "
+                                                 "any other non-zero code is a failure")
     parser.add_argument("--input", type=Path, required=True, help="ci_impact.json")
     parser.add_argument("--head-sha", required=True, help="Full SHA of the PR head; empty (run by hand) accepts any report")
     args = parser.parse_args()
-    return 0 if not args.head_sha or is_of_commit(args.input, args.head_sha) else 1
+    return 0 if not args.head_sha or is_of_commit(args.input, args.head_sha) else STALE
 
 
 def main() -> int:

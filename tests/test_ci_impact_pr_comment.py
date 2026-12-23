@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -78,14 +81,28 @@ def test_no_report_only_replaces_an_old_comment(run, payload):
 def test_link_only_when_the_data_diff_fails(run, capsys, broken, url, link):
     body, step = run(url=url, **broken)
     assert link in body and "fct_x" not in body and "niet in dit comment" in body
-    assert step == "only_update=false\n" and "::warning::" in capsys.readouterr().out
+    log = capsys.readouterr()
+    assert step == "only_update=false\n" and "::warning::" in log.out and "Traceback" in log.err
 
 
 # An empty head: started by hand, nothing to compare with.
 @pytest.mark.parametrize("commit, head, code", [
-    (HEAD[:9], HEAD, 0), ("fedcba987", HEAD, 1), (None, HEAD, 1), ("", HEAD, 1), ("fedcba987", "", 0)])
+    (HEAD[:9], HEAD, 0), ("fedcba987", HEAD, 3), (None, HEAD, 3), ("", HEAD, 3), ("fedcba987", "", 0)])
 def test_check_report_accepts_only_the_latest_push(tmp_path, monkeypatch, commit, head, code):
     report = tmp_path / "impact.json"
     report.write_text(json.dumps({"commit_sha": commit}))
     monkeypatch.setattr(sys, "argv", ["ci_impact", "check-report", "--input", str(report), "--head-sha", head])
     assert cli._main() == code
+
+
+@pytest.mark.parametrize("content, code, error", [
+    ('{"commit_sha": "fedcba987"}', 3, ""), ('{"commit_sha": "0123', 1, "JSONDecodeError"),
+    (None, 1, "FileNotFoundError")])
+def test_check_report_crash_does_not_look_stale(tmp_path, content, code, error):
+    report = tmp_path / "impact.json"
+    if content is not None:
+        report.write_text(content)
+    src = str(Path(P.__file__).parents[1])
+    done = subprocess.run([sys.executable, "-m", "ci_impact", "check-report", "--input", str(report), "--head-sha", HEAD],
+                          capture_output=True, text=True, check=False, env={**os.environ, "PYTHONPATH": src})
+    assert done.returncode == code and error in done.stderr
